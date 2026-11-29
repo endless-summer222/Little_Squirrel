@@ -66,6 +66,7 @@ interface AppState {
   resizeProject: (id: string, width: number, height: number, layers: Layer[]) => void;
   moveProjectToFolder: (id: string, folderId: string | null) => void;
   reorderProjects: (ids: string[]) => void;
+  duplicateProject: (id: string) => string | undefined;
   deleteProject: (id: string) => void;
   setSheet: (sheet: SheetKind) => void;
   showToast: (message: string) => void;
@@ -308,6 +309,31 @@ export const useApp = create<AppState>((set, get) => ({
       }),
     }));
     if (updated) persist(updated);
+  },
+
+  duplicateProject: (id) => {
+    const src = get().projects.find((p) => p.id === id);
+    if (!src || src.kind !== 'file') return undefined;
+    const copy: Project = {
+      ...src,
+      id: `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      name: `${src.name} 副本`,
+      updatedAt: new Date().toISOString().slice(0, 10),
+      layers: (src.layers ?? []).map((l) => ({
+        ...l,
+        id: `l_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+        pixels: new Uint8ClampedArray(l.pixels),
+        mask: l.mask ? new Uint8ClampedArray(l.mask) : undefined,
+      })),
+      groups: (src.groups ?? []).map((g) => ({ ...g })),
+      activeLayerId: undefined,
+    };
+    if (copy.layers && copy.layers.length > 0) {
+      copy.activeLayerId = copy.layers[0].id;
+    }
+    set((s) => ({ projects: [copy, ...s.projects] }));
+    persist(copy);
+    return copy.id;
   },
 
   reorderProjects: (ids) => {

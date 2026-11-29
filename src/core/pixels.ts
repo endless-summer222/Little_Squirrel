@@ -74,9 +74,14 @@ export function stamp(
       const px = x + dx - half;
       const py = y + dy - half;
       if (px < 0 || py < 0 || px >= w || py >= h) continue;
-      if (mask && !mask[py * w + px]) continue;
-      if (alphaLock && buf[(py * w + px) * 4 + 3] === 0) continue;
-      setPixel(buf, w, h, px, py, c);
+      const mi = py * w + px;
+      if (mask && !mask[mi]) continue;
+      if (alphaLock && buf[mi * 4 + 3] === 0) continue;
+      if (mask && mask[mi] < 255) {
+        setPixel(buf, w, h, px, py, { ...c, a: Math.round((c.a * mask[mi]) / 255) });
+      } else {
+        setPixel(buf, w, h, px, py, c);
+      }
     }
   }
 }

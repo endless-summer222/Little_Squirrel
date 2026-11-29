@@ -38,6 +38,7 @@ export interface LayerGroup {
   id: string;
   name: string;
   expanded: boolean;
+  parentId?: string | null;
 }
 
 export interface Overlay {

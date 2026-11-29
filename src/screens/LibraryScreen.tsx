@@ -35,16 +35,19 @@ const SORT_LABEL: Record<SortKey, string> = {
 
 function FileCard({
   project,
+  onOpen,
   onMenu,
   onDrag,
   dragging,
+  highlight,
 }: {
   project: Project;
+  onOpen: () => void;
   onMenu: () => void;
   onDrag: (e: React.PointerEvent<HTMLDivElement>) => void;
   dragging: boolean;
+  highlight: boolean;
 }) {
-  const openProject = useApp((s) => s.openProject);
   const pixels = useMemo(() => {
     if (project.layers && project.layers.length > 0) {
       return compositeLayers(ensureLayers(project), project.width, project.height);
@@ -54,15 +57,15 @@ function FileCard({
 
   return (
     <div
-      className={`card ${dragging ? 'lift' : ''}`}
+      className={`card ${dragging ? 'lift' : ''} ${highlight ? 'drop-target' : ''}`}
       role="button"
       tabIndex={0}
       data-project={project.id}
       aria-label={`编辑 ${project.name}`}
       onPointerDown={onDrag}
-      onClick={() => openProject(project.id)}
+      onClick={onOpen}
       onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') openProject(project.id);
+        if (e.key === 'Enter' || e.key === ' ') onOpen();
       }}
     >
       <div className="thumb">
@@ -92,16 +95,18 @@ function FolderCard({
   onMenu,
   onDrag,
   dragging,
+  highlight,
 }: {
   project: Project;
   onOpen: () => void;
   onMenu: () => void;
   onDrag: (e: React.PointerEvent<HTMLDivElement>) => void;
   dragging: boolean;
+  highlight: boolean;
 }) {
   return (
     <div
-      className={`card folder-card ${dragging ? 'lift' : ''}`}
+      className={`card folder-card ${dragging ? 'lift' : ''} ${highlight ? 'drop-target' : ''}`}
       role="button"
       tabIndex={0}
       data-folder={project.id}
@@ -163,9 +168,14 @@ export function LibraryScreen() {
   const importFullProject = useApp((s) => s.importFullProject);
   const moveProjectToFolder = useApp((s) => s.moveProjectToFolder);
   const reorderProjects = useApp((s) => s.reorderProjects);
+  const duplicateProject = useApp((s) => s.duplicateProject);
   const folder = projects.find((p) => p.id === folderId) ?? null;
   const menuProject = projects.find((p) => p.id === menuId) ?? null;
   const [dragId, setDragId] = useState<string | null>(null);
+  const [dragPoint, setDragPoint] = useState({ x: 0, y: 0 });
+  const [dropTarget, setDropTarget] = useState<{ type: 'folder' | 'project'; id: string } | null>(null);
+  const suppressClick = useRef(false);
+  const openProject = useApp((s) => s.openProject);
   const dragTimer = useRef(0);
   const dragPos = useRef({ x: 0, y: 0 });
 
@@ -173,8 +183,18 @@ export function LibraryScreen() {
     if ((e.target as HTMLElement).closest('.card-menu')) return;
     dragPos.current = { x: e.clientX, y: e.clientY };
     window.clearTimeout(dragTimer.current);
+    const cancel = () => {
+      window.clearTimeout(dragTimer.current);
+      dragTimer.current = 0;
+    };
+    window.addEventListener('pointerup', cancel, { once: true });
+    window.addEventListener('pointercancel', cancel, { once: true });
     dragTimer.current = window.setTimeout(() => {
+      window.removeEventListener('pointerup', cancel);
+      window.removeEventListener('pointercancel', cancel);
       setDragId(id);
+      suppressClick.current = true;
+      setDragPoint({ x: e.clientX, y: e.clientY });
       if (navigator.vibrate) navigator.vibrate(8);
     }, 220);
   };
@@ -183,6 +203,14 @@ export function LibraryScreen() {
     if (!dragId) return;
     const move = (e: PointerEvent) => {
       dragPos.current = { x: e.clientX, y: e.clientY };
+      setDragPoint({ x: e.clientX, y: e.clientY });
+      const el = document
+        .elementFromPoint(e.clientX, e.clientY)
+        ?.closest('[data-folder],[data-project]') as HTMLElement | null;
+      if (el?.dataset.folder) setDropTarget({ type: 'folder', id: el.dataset.folder });
+      else if (el?.dataset.project && el.dataset.project !== dragId) {
+        setDropTarget({ type: 'project', id: el.dataset.project });
+      } else setDropTarget(null);
     };
     const up = () => {
       const el = document
@@ -204,6 +232,10 @@ export function LibraryScreen() {
         setSortKey('custom');
       }
       setDragId(null);
+      setDropTarget(null);
+      window.setTimeout(() => {
+        suppressClick.current = false;
+      }, 260);
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up, { once: true });
@@ -229,6 +261,15 @@ export function LibraryScreen() {
       return a.updatedAt.localeCompare(b.updatedAt) * dir;
     });
   }, [projects, folderId, query, sortKey, sortAsc]);
+
+  const dragProject = projects.find((p) => p.id === dragId) ?? null;
+  const dragPixels = useMemo(() => {
+    if (!dragProject || dragProject.kind !== 'file') return null;
+    if (dragProject.layers && dragProject.layers.length > 0) {
+      return compositeLayers(ensureLayers(dragProject), dragProject.width, dragProject.height);
+    }
+    return createDemoTexture(Math.max(dragProject.width, dragProject.height), dragProject.id);
+  }, [dragProject]);
 
   const onPickFile = async (file: File | undefined) => {
     if (!file) return;
@@ -340,17 +381,56 @@ export function LibraryScreen() {
                 <FolderCard
                   key={p.id}
                   project={p}
-                  onOpen={() => setFolderId(p.id)}
+                  onOpen={() => {
+                    if (suppressClick.current) return;
+                    setFolderId(p.id);
+                  }}
                   onMenu={() => setMenuId(p.id)}
                   onDrag={startDrag(p.id)}
                   dragging={dragId === p.id}
+                  highlight={dropTarget?.type === 'folder' && dropTarget.id === p.id}
                 />
               ) : (
-                <FileCard key={p.id} project={p} onMenu={() => setMenuId(p.id)} onDrag={startDrag(p.id)} dragging={dragId === p.id} />
+                <FileCard
+                  key={p.id}
+                  project={p}
+                  onOpen={() => {
+                    if (suppressClick.current) return;
+                    openProject(p.id);
+                  }}
+                  onMenu={() => setMenuId(p.id)}
+                  onDrag={startDrag(p.id)}
+                  dragging={dragId === p.id}
+                  highlight={dropTarget?.type === 'project' && dropTarget.id === p.id}
+                />
               ),
             )}
           </div>
         )}
+      {dragId && dragProject && (
+        <div
+          className="drag-ghost-card"
+          style={{ left: dragPoint.x - 70, top: dragPoint.y - 90 }}
+        >
+          <div className="drag-ghost-thumb">
+            {dragProject.kind === 'folder' ? (
+              <Folder size={40} />
+            ) : (
+              <TextureView
+                pixels={dragPixels ?? new Uint8ClampedArray(4)}
+                width={dragProject.width}
+                height={dragProject.height}
+              />
+            )}
+          </div>
+          <div className="drag-ghost-meta">
+            <div className="drag-ghost-name">{dragProject.name}</div>
+            <div className="drag-ghost-hint">
+              {dropTarget?.type === 'folder' ? '移入文件夹' : dropTarget?.type === 'project' ? '调整顺序' : '拖动中'}
+            </div>
+          </div>
+        </div>
+      )}
       </main>
 
       <nav className="bottom-nav">
@@ -490,6 +570,16 @@ export function LibraryScreen() {
             </button>
             {menuProject.kind === 'file' && (
               <>
+                <button
+                  className="menu-row"
+                  onClick={() => {
+                    duplicateProject(menuProject.id);
+                    setMenuId(null);
+                    showToast('已创建副本');
+                  }}
+                >
+                  创建副本
+                </button>
                 <button className="menu-row" onClick={() => void doExport(menuProject, 1)}>
                   导出 PNG（1×）
                 </button>

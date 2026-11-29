@@ -35,6 +35,7 @@ import {
   Marquee,
   Pencil,
   Redo,
+  Sparkles,
   Undo,
 } from '../components/icons';
 import { adjustPixel, cloneBuffer, parseHex, toHex } from '../core/pixels';
@@ -50,6 +51,7 @@ import {
 import type { BlendMode, Layer, LayerGroup, Overlay as OverlayData } from '../core/types';
 import {
   combineMask,
+  featherMask,
   ellipseMask,
   invertMask,
   magicWand,
@@ -207,6 +209,8 @@ export function EditorScreen() {
   const [tool, setTool] = useState<ToolId>('pencil');
   const [hand, setHand] = useState(false);
   const [dropSize, setDropSize] = useState(1);
+  const [polyUndoToken, setPolyUndoToken] = useState(0);
+  const [polyCloseToken, setPolyCloseToken] = useState(0);
   const [bucketAll, setBucketAll] = useState(false);
   const handTimer = useRef(0);
   const [brush, setBrush] = useState(1);
@@ -833,15 +837,16 @@ export function EditorScreen() {
     applyDoc(next, next[Math.min(idx, next.length - 1)].id);
   };
 
-  const addGroup = () => {
+  const addGroup = (parentId?: string) => {
     const g: LayerGroup = {
       id: `grp_${Date.now().toString(36)}`,
       name: `文件夹 ${groups.length + 1}`,
       expanded: true,
+      parentId: parentId ?? null,
     };
     const nextGroups = [...groups, g];
     setGroups(nextGroups);
-    if (active) assignGroup(active.id, g.id, nextGroups);
+    if (project) updateProjectLayers(project.id, layers, activeId, nextGroups);
   };
 
   const toggleGroup = (id: string) => {
@@ -1244,6 +1249,8 @@ export function EditorScreen() {
     setSelPath(null);
   };
   const selGrow = (n: number) => selection && setSelMask(morphMask(selection.mask, width, height, n));
+  const featherSelection = (r: number) =>
+    selection && setSelMask(featherMask(selection.mask, width, height, r));
   const selFill = () => {
     if (!active || !selection) return;
     pushLayerSnap();
@@ -1510,6 +1517,10 @@ export function EditorScreen() {
   const lastStrokeAt = useRef(0);
 
   const onDoubleTap = () => {
+    if (tool === 'select' && selTool === 'polygon') {
+      setPolyCloseToken((v) => v + 1);
+      return;
+    }
     if (performance.now() - lastStrokeAt.current > 1500) {
       toggleFitZoom();
       return;
@@ -1615,7 +1626,7 @@ export function EditorScreen() {
             activePixels={active && !active.locked ? (maskEditing && active.mask ? active.mask : active.pixels) : null}
             tool={tool}
             color={maskEditing ? '#FFFFFF' : color}
-            alpha={maskEditing ? 255 : alpha}
+            alpha={alpha}
             brush={brush}
             zoom={zoom}
             pan={pan}
@@ -1627,6 +1638,8 @@ export function EditorScreen() {
             pixelPerfect={pixelPerfect}
             alphaLock={active?.alphaLock ?? false}
             dropSize={dropSize}
+            polyUndoToken={polyUndoToken}
+            polyCloseToken={polyCloseToken}
             gestureUndo={loadSettings().gestureUndo}
             gestureRedo={loadSettings().gestureRedo}
             hand={hand}
@@ -1762,6 +1775,16 @@ export function EditorScreen() {
                   ))}
             </DropMenu>
           </div>
+          {selTool === 'polygon' && !floating && (
+            <button className="sel-btn" onClick={() => setPolyUndoToken((v) => v + 1)}>
+              <Undo size={22} />
+              <span>撤销点</span>
+            </button>
+          )}
+          <button className="sel-btn" disabled={!selection} onClick={() => featherSelection(2)}>
+            <Sparkles size={22} />
+            <span>羽化</span>
+          </button>
           {floating ? (
             <>
               <div className="sel-sep" />
@@ -2083,6 +2106,8 @@ export function EditorScreen() {
           onToggleClipping={toggleClipping}
           onEditMask={() => setMaskEditing((v) => !v)}
           maskEditing={maskEditing}
+          width={width}
+          height={height}
           onAlphaLock={toggleAlphaLock}
         />
       )}

@@ -1,4 +1,4 @@
-﻿import { useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+﻿import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { converter, formatHex } from 'culori';
 import { parseHex } from '../core/pixels';
 import type { BlendMode, Layer, LayerGroup } from '../core/types';
@@ -214,7 +214,7 @@ export function SettingsSheet() {
     ['网格默认显示', '开'],
     ['历史内存上限', '96 MB'],
     ['语言', '简体中文'],
-    ['版本', '0.10'],
+    ['版本', '0.11-preview'],
   ];
   return (
     <Sheet title="设置">
@@ -529,8 +529,56 @@ const BLEND_LABEL: Record<string, string> = {
 };
 
 type Row =
-  | { kind: 'group'; group: LayerGroup; count: number }
-  | { kind: 'layer'; layer: Layer };
+  | { kind: 'group'; group: LayerGroup; count: number; depth: number }
+  | { kind: 'layer'; layer: Layer; depth: number };
+
+function LayerThumb({ layer, width, height }: { layer: Layer; width: number; height: number }) {
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const cv = ref.current;
+    if (!cv) return;
+    const ctx = cv.getContext('2d');
+    if (!ctx) return;
+    const size = 34;
+    cv.width = size;
+    cv.height = size;
+    ctx.clearRect(0, 0, size, size);
+    ctx.fillStyle = '#1b1b1e';
+    ctx.fillRect(0, 0, size, size);
+    const src = document.createElement('canvas');
+    src.width = width;
+    src.height = height;
+    const sctx = src.getContext('2d');
+    if (!sctx) return;
+    sctx.putImageData(
+      new ImageData(layer.pixels as unknown as Uint8ClampedArray<ArrayBuffer>, width, height),
+      0,
+      0,
+    );
+    if (layer.mask) {
+      const mc = document.createElement('canvas');
+      mc.width = width;
+      mc.height = height;
+      const mctx = mc.getContext('2d');
+      if (mctx) {
+        mctx.putImageData(
+          new ImageData(layer.mask as unknown as Uint8ClampedArray<ArrayBuffer>, width, height),
+          0,
+          0,
+        );
+        sctx.globalCompositeOperation = 'destination-in';
+        sctx.drawImage(mc, 0, 0);
+        sctx.globalCompositeOperation = 'source-over';
+      }
+    }
+    const scale = Math.min(size / width, size / height);
+    const dw = Math.max(1, Math.round(width * scale));
+    const dh = Math.max(1, Math.round(height * scale));
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(src, (size - dw) / 2, (size - dh) / 2, dw, dh);
+  }, [layer.pixels, layer.mask, width, height]);
+  return <canvas ref={ref} className="layer-thumb" aria-hidden="true" />;
+}
 
 export function LayersSheet({
   layers,
@@ -555,6 +603,8 @@ export function LayersSheet({
   onEditMask,
   onToggleClipping,
   maskEditing,
+  width,
+  height,
 }: {
   layers: Layer[];
   groups: LayerGroup[];
@@ -568,7 +618,7 @@ export function LayersSheet({
   onDuplicate: () => void;
   onDelete: () => void;
   onMerge: () => void;
-  onAddGroup: () => void;
+  onAddGroup: (parentId?: string) => void;
   onToggleGroup: (id: string) => void;
   onAssignGroup: (layerId: string, groupId: string | null) => void;
   onRename: (id: string, name: string) => void;
@@ -578,6 +628,8 @@ export function LayersSheet({
   onEditMask: () => void;
   onToggleClipping: () => void;
   maskEditing: boolean;
+  width: number;
+  height: number;
 }) {
   const active = layers.find((l) => l.id === activeId) ?? layers[layers.length - 1];
   const [renaming, setRenaming] = useState(false);
@@ -592,24 +644,25 @@ export function LayersSheet({
 
   const rows: Row[] = [];
   const seen = new Set<string>();
-  for (const layer of layers) {
-    const g = layer.groupId ? groups.find((x) => x.id === layer.groupId) : null;
-    if (g && !seen.has(g.id)) {
-      seen.add(g.id);
-      rows.push({
-        kind: 'group',
-        group: g,
-        count: layers.filter((l) => l.groupId === g.id).length,
-      });
-    }
-    if (g && !g.expanded) continue;
-    rows.push({ kind: 'layer', layer });
-  }
-  for (const g of groups) {
-    if (!seen.has(g.id)) {
-      rows.push({ kind: 'group', group: g, count: 0 });
-    }
-  }
+  const emitGroup = (g: LayerGroup, depth: number) => {
+    if (seen.has(g.id)) return;
+    seen.add(g.id);
+    rows.push({
+      kind: 'group',
+      group: g,
+      count: layers.filter((l) => l.groupId === g.id).length,
+      depth,
+    });
+    if (!g.expanded) return;
+    groups
+      .filter((x) => x.parentId === g.id)
+      .forEach((child) => emitGroup(child, depth + 1));
+    layers
+      .filter((l) => l.groupId === g.id)
+      .forEach((l) => rows.push({ kind: 'layer', layer: l, depth: depth + 1 }));
+  };
+  groups.filter((g) => !g.parentId).forEach((g) => emitGroup(g, 0));
+  layers.filter((l) => !l.groupId).forEach((l) => rows.push({ kind: 'layer', layer: l, depth: 0 }));
 
   const startDrag = (e: ReactPointerEvent<HTMLButtonElement>, layerId: string) => {
     e.stopPropagation();
@@ -659,6 +712,7 @@ export function LayersSheet({
                 rowRefs.current[i] = el;
               }}
               className={`layer group-row ${hover ? 'drop' : ''}`}
+              style={{ marginLeft: row.depth * 14 }}
               onClick={() => onToggleGroup(row.group.id)}
               role="button"
             >
@@ -668,6 +722,16 @@ export function LayersSheet({
                 {row.group.name}
                 <div className="lmeta">{row.count} 个图层</div>
               </div>
+              <button
+                className="eye"
+                aria-label="新建子文件夹"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onAddGroup(row.group.id);
+                }}
+              >
+                ＋
+              </button>
             </div>
           );
         }
@@ -681,7 +745,8 @@ export function LayersSheet({
             }}
             className={`layer ${layer.id === active?.id ? 'sel' : ''} ${
               isDragging ? 'dragging' : ''
-            } ${layer.groupId ? 'in-group' : ''}`}
+            }`}
+            style={{ marginLeft: row.depth * 18 }}
             onClick={() => onSelect(layer.id)}
             role="button"
           >
@@ -707,6 +772,7 @@ export function LayersSheet({
             >
               {layer.visible ? <Eye size={18} /> : <EyeOff size={18} />}
             </button>
+            <LayerThumb layer={layer} width={width} height={height} />
             <div className="lname">
               {layer.name}
               <div className="lmeta">
@@ -773,7 +839,7 @@ export function LayersSheet({
         <button className="chipbtn" onClick={onMerge}>
           向下合并
         </button>
-        <button className="chipbtn" onClick={onAddGroup}>
+        <button className="chipbtn" onClick={() => onAddGroup()}>
           ＋ 文件夹
         </button>
         <button

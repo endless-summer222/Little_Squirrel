@@ -289,3 +289,50 @@ export function translateMask(
   }
   return out;
 }
+
+
+/** 对二值/灰度掩码做盒式模糊，得到 0~255 的软边权重 */
+export function featherMask(
+  mask: Uint8Array,
+  w: number,
+  h: number,
+  radius: number,
+): Uint8Array {
+  const r = Math.max(1, Math.round(radius));
+  let src = new Float32Array(w * h);
+  for (let i = 0; i < mask.length; i += 1) src[i] = mask[i] ? 255 : 0;
+  for (let pass = 0; pass < 2; pass += 1) {
+    const dst = new Float32Array(w * h);
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        let sum = 0;
+        let n = 0;
+        for (let d = -r; d <= r; d += 1) {
+          const xx = x + d;
+          if (xx < 0 || xx >= w) continue;
+          sum += src[y * w + xx];
+          n += 1;
+        }
+        dst[y * w + x] = sum / Math.max(1, n);
+      }
+    }
+    const dst2 = new Float32Array(w * h);
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        let sum = 0;
+        let n = 0;
+        for (let d = -r; d <= r; d += 1) {
+          const yy = y + d;
+          if (yy < 0 || yy >= h) continue;
+          sum += dst[yy * w + x];
+          n += 1;
+        }
+        dst2[y * w + x] = sum / Math.max(1, n);
+      }
+    }
+    src = dst2;
+  }
+  const out = new Uint8Array(w * h);
+  for (let i = 0; i < out.length; i += 1) out[i] = Math.round(src[i]);
+  return out;
+}

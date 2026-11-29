@@ -53,6 +53,8 @@ interface Props {
   pixelPerfect: boolean;
   alphaLock: boolean;
   dropSize: number;
+  polyUndoToken: number;
+  polyCloseToken: number;
   gestureUndo: boolean;
   gestureRedo: boolean;
   hand: boolean;
@@ -125,6 +127,8 @@ export function CanvasStage({
   pixelPerfect,
   alphaLock,
   dropSize,
+  polyUndoToken,
+  polyCloseToken,
   gestureUndo,
   gestureRedo,
   hand,
@@ -335,6 +339,25 @@ export function CanvasStage({
     const timer = window.setInterval(() => setAnts((a) => a + 2), 120);
     return () => window.clearInterval(timer);
   }, [selPath]);
+
+  useEffect(() => {
+    if (polyUndoToken === 0) return;
+    setShape((prev) =>
+      prev && prev.points.length > 1
+        ? { ...prev, points: prev.points.slice(0, -1), cur: prev.points[prev.points.length - 2] }
+        : null,
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [polyUndoToken]);
+
+  useEffect(() => {
+    if (polyCloseToken === 0) return;
+    if (shape && shape.points.length >= 3) {
+      onSelectShape({ kind: 'lasso', points: shape.points });
+      setShape(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [polyCloseToken]);
 
   const toTexel = (clientX: number, clientY: number) => {
     const el = wrapRef.current;
