@@ -2,6 +2,8 @@
 import { createDemoTexture } from '../core/pixels';
 import { compositeLayers, ensureLayers } from '../core/layers';
 import { saveProjectPng } from '../core/export';
+import { perfectPixel, type PerfectPixelResult } from '../core/perfectPixel';
+import { PerfectPixelSheet } from './PerfectPixelSheet';
 import { parseProject, saveProjectFile } from '../core/projectFile';
 import { useApp, type Project } from '../state/useApp';
 import { TextureView } from '../components/TextureView';
@@ -149,6 +151,14 @@ export function LibraryScreen() {
   const [renameText, setRenameText] = useState('');
 
   const importRef = useRef<HTMLInputElement>(null);
+  const perfectRef = useRef(false);
+  const [pp, setPp] = useState<{
+    data: Uint8ClampedArray;
+    width: number;
+    height: number;
+    detected: { w: number; h: number };
+    name: string;
+  } | null>(null);
   const projectRef = useRef<HTMLInputElement>(null);
   const importFullProject = useApp((s) => s.importFullProject);
   const moveProjectToFolder = useApp((s) => s.moveProjectToFolder);
@@ -237,6 +247,21 @@ export function LibraryScreen() {
       ctx.drawImage(bitmap, 0, 0, w, h);
       bitmap.close();
       const data = ctx.getImageData(0, 0, w, h).data;
+      if (perfectRef.current) {
+        perfectRef.current = false;
+        const probe = perfectPixel(data, w, h, { sample: 'median' });
+        if (probe) {
+          setPp({
+            data: new Uint8ClampedArray(data),
+            width: w,
+            height: h,
+            detected: { w: probe.gridW, h: probe.gridH },
+            name: file.name.replace(/\.[^.]+$/, '') || '导入的图片',
+          });
+          return;
+        }
+        showToast('未识别出网格，按原图导入');
+      }
       importProject(
         file.name.replace(/\.[^.]+$/, '') || '导入的贴图',
         w,
@@ -374,6 +399,20 @@ export function LibraryScreen() {
       {sheet === 'new' && <NewProjectSheet folderId={folderId} />}
       {sheet === 'newFolder' && <NewFolderSheet folderId={folderId} />}
       {sheet === 'settings' && <SettingsScreen onBack={() => setSheet(null)} />}
+      {pp && (
+        <PerfectPixelSheet
+          data={pp.data}
+          width={pp.width}
+          height={pp.height}
+          detected={pp.detected}
+          onCancel={() => setPp(null)}
+          onImport={(r: PerfectPixelResult) => {
+            importProject(`${pp.name} 像素化`, r.width, r.height, r.pixels, folderId);
+            setPp(null);
+            showToast(`已导入 ${r.width}×${r.height}`);
+          }}
+        />
+      )}
       {sheet === 'more' && (
         <Sheet title="更多">
           <div className="muted" style={{ marginBottom: 6 }}>
@@ -400,11 +439,22 @@ export function LibraryScreen() {
             <button
               className="menu-row"
               onClick={() => {
+                perfectRef.current = false;
                 setSheet(null);
                 importRef.current?.click();
               }}
             >
               导入图片
+            </button>
+            <button
+              className="menu-row"
+              onClick={() => {
+                perfectRef.current = true;
+                setSheet(null);
+                importRef.current?.click();
+              }}
+            >
+              导入图片（自动网格校正）
             </button>
             <button
               className="menu-row"

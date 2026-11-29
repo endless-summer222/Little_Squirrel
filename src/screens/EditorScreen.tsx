@@ -96,6 +96,7 @@ interface LayerSnap {
   kind: 'layer';
   id: string;
   pixels: Uint8ClampedArray;
+  mask?: Uint8ClampedArray | null;
 }
 interface DocSnap {
   kind: 'doc';
@@ -156,7 +157,11 @@ interface Floating {
 }
 
 function cloneLayers(layers: Layer[]): Layer[] {
-  return layers.map((l) => ({ ...l, pixels: cloneBuffer(l.pixels) }));
+  return layers.map((l) => ({
+    ...l,
+    pixels: cloneBuffer(l.pixels),
+    mask: l.mask ? new Uint8ClampedArray(l.mask) : undefined,
+  }));
 }
 
 export function EditorScreen() {
@@ -216,6 +221,10 @@ export function EditorScreen() {
   const [vp, setVp] = useState({ w: 0, h: 0 });
   const strokeActive = useRef(false);
   const [version, setVersion] = useState(0);
+
+  useEffect(() => {
+    setMaskEditing(false);
+  }, [activeId]);
 
   useEffect(() => {
     if (!loadSettings().perfFps) {
@@ -294,6 +303,8 @@ export function EditorScreen() {
 
   const composite = useMemo(() => document.createElement('canvas'), []);
   const layerCanvases = useRef(new Map<string, HTMLCanvasElement>());
+  const maskCanvases = useRef(new Map<string, HTMLCanvasElement>());
+  const [maskEditing, setMaskEditing] = useState(false);
 
   const undoRef = useRef<Snap[]>([]);
   const redoRef = useRef<Snap[]>([]);
@@ -345,6 +356,31 @@ export function EditorScreen() {
     }
   };
 
+  const maskCanvas = (layer: Layer) => {
+    let c = maskCanvases.current.get(layer.id);
+    if (!c) {
+      c = document.createElement('canvas');
+      c.width = width;
+      c.height = height;
+      maskCanvases.current.set(layer.id, c);
+    }
+    return c;
+  };
+
+  const paintMaskCanvas = (layer: Layer, rect?: Rect) => {
+    if (!layer.mask) return;
+    const c = maskCanvas(layer);
+    const ctx = c.getContext('2d');
+    if (!ctx) return;
+    const img = new ImageData(layer.mask as unknown as Uint8ClampedArray<ArrayBuffer>, width, height);
+    if (!rect) {
+      ctx.clearRect(0, 0, width, height);
+      ctx.putImageData(img, 0, 0);
+    } else {
+      ctx.putImageData(img, 0, 0, rect.x, rect.y, rect.w, rect.h);
+    }
+  };
+
   const recomposite = (rect: Rect, list: Layer[]) => {
     const ctx = composite.getContext('2d');
     if (!ctx) return;
@@ -367,22 +403,48 @@ export function EditorScreen() {
       );
       ctx.globalAlpha = 1;
     }
+    let clipBase: Layer | null = null;
     for (let i = list.length - 1; i >= 0; i -= 1) {
       const layer = list[i];
+      if (!layer.clipping) clipBase = layer;
       if (!layer.visible || layer.opacity <= 0) continue;
       ctx.globalAlpha = layer.opacity;
       ctx.globalCompositeOperation = BLEND_TO_GCO[layer.blend] ?? 'source-over';
-      ctx.drawImage(
-        layerCanvas(layer),
-        rect.x,
-        rect.y,
-        rect.w,
-        rect.h,
-        rect.x,
-        rect.y,
-        rect.w,
-        rect.h,
-      );
+      const needClip = !!layer.clipping && !!clipBase && clipBase.id !== layer.id;
+      if (layer.mask || needClip) {
+        const tmp = document.createElement('canvas');
+        tmp.width = rect.w;
+        tmp.height = rect.h;
+        const tctx = tmp.getContext('2d');
+        if (tctx) {
+          tctx.drawImage(layerCanvas(layer), rect.x, rect.y, rect.w, rect.h, 0, 0, rect.w, rect.h);
+          if (layer.mask) {
+            tctx.globalCompositeOperation = 'destination-in';
+            tctx.drawImage(maskCanvas(layer), rect.x, rect.y, rect.w, rect.h, 0, 0, rect.w, rect.h);
+            tctx.globalCompositeOperation = 'source-over';
+          }
+          if (needClip && clipBase) {
+            const base = document.createElement('canvas');
+            base.width = rect.w;
+            base.height = rect.h;
+            const bctx = base.getContext('2d');
+            if (bctx) {
+              bctx.drawImage(layerCanvas(clipBase), rect.x, rect.y, rect.w, rect.h, 0, 0, rect.w, rect.h);
+              if (clipBase.mask) {
+                bctx.globalCompositeOperation = 'destination-in';
+                bctx.drawImage(maskCanvas(clipBase), rect.x, rect.y, rect.w, rect.h, 0, 0, rect.w, rect.h);
+                bctx.globalCompositeOperation = 'source-over';
+              }
+              tctx.globalCompositeOperation = 'destination-in';
+              tctx.drawImage(base, 0, 0);
+              tctx.globalCompositeOperation = 'source-over';
+            }
+          }
+          ctx.drawImage(tmp, rect.x, rect.y);
+        }
+      } else {
+        ctx.drawImage(layerCanvas(layer), rect.x, rect.y, rect.w, rect.h, rect.x, rect.y, rect.w, rect.h);
+      }
     }
     const f = floatingRef.current;
     if (f) {
@@ -406,7 +468,10 @@ export function EditorScreen() {
     for (const key of [...layerCanvases.current.keys()]) {
       if (!list.some((l) => l.id === key)) layerCanvases.current.delete(key);
     }
-    list.forEach((l) => paintLayerCanvas(l));
+    list.forEach((l) => {
+      paintLayerCanvas(l);
+      if (l.mask) paintMaskCanvas(l);
+    });
     recomposite(fullRect(width, height), list);
     setVersion((v) => v + 1);
   };
@@ -455,7 +520,13 @@ export function EditorScreen() {
   const restore = (snap: Snap) => {
     if (snap.kind === 'layer') {
       const current = layers.map((l) =>
-        l.id === snap.id ? { ...l, pixels: new Uint8ClampedArray(snap.pixels) } : l,
+        l.id === snap.id
+          ? {
+              ...l,
+              pixels: new Uint8ClampedArray(snap.pixels),
+              mask: snap.mask ? new Uint8ClampedArray(snap.mask) : undefined,
+            }
+          : l,
       );
       setLayers(current);
       rebuild(current);
@@ -513,6 +584,7 @@ export function EditorScreen() {
       kind: 'layer',
       id: active.id,
       pixels: cloneBuffer(active.pixels),
+      mask: active.mask ? new Uint8ClampedArray(active.mask) : null,
     });
     trimUndo();
     redoRef.current = [];
@@ -541,6 +613,12 @@ export function EditorScreen() {
 
   const handleDirty = (rect: Rect) => {
     if (!active) return;
+    if (maskEditing && active.mask) {
+      paintMaskCanvas(active, rect);
+      recomposite(rect, layers);
+      setVersion((v) => v + 1);
+      return;
+    }
     paintLayerCanvas(active, rect);
     recomposite(rect, layers);
     setVersion((v) => v + 1);
@@ -548,7 +626,7 @@ export function EditorScreen() {
 
   const applyNoise = (amount: number, mode: 'color' | 'mono') => {
     if (!active || active.locked) return;
-    undoRef.current.push({ kind: 'layer', id: active.id, pixels: cloneBuffer(active.pixels) });
+    undoRef.current.push({ kind: 'layer', id: active.id, pixels: cloneBuffer(active.pixels), mask: active.mask ? new Uint8ClampedArray(active.mask) : null });
     redoRef.current = [];
     syncHist();
     const buf = active.pixels;
@@ -659,6 +737,36 @@ export function EditorScreen() {
     setSheet(null);
     setVersion((v) => v + 1);
     showToast(mode === 'canvas' ? `画布已改为 ${nw}×${nh}` : `图像已缩放为 ${nw}×${nh}`);
+  };
+
+  const toggleClipping = () => {
+    if (!active) return;
+    pushDoc();
+    const next = layers.map((l) => (l.id === active.id ? { ...l, clipping: !l.clipping } : l));
+    applyDoc(next, active.id);
+  };
+
+  const toggleMask = () => {
+    if (!active) return;
+    pushLayerSnap();
+    if (active.mask) {
+      const next = layers.map((l) => (l.id === active.id ? { ...l, mask: undefined } : l));
+      setLayers(next);
+      setMaskEditing(false);
+      rebuild(next);
+      return;
+    }
+    const buf = new Uint8ClampedArray(width * height * 4);
+    for (let i = 0; i < width * height; i += 1) {
+      buf[i * 4] = 255;
+      buf[i * 4 + 1] = 255;
+      buf[i * 4 + 2] = 255;
+      buf[i * 4 + 3] = 255;
+    }
+    const next = layers.map((l) => (l.id === active.id ? { ...l, mask: buf } : l));
+    setLayers(next);
+    setMaskEditing(true);
+    rebuild(next);
   };
 
   const clearLayer = () => {
@@ -1504,10 +1612,10 @@ export function EditorScreen() {
             height={height}
             source={composite}
             version={version}
-            activePixels={active && !active.locked ? active.pixels : null}
+            activePixels={active && !active.locked ? (maskEditing && active.mask ? active.mask : active.pixels) : null}
             tool={tool}
-            color={color}
-            alpha={alpha}
+            color={maskEditing ? '#FFFFFF' : color}
+            alpha={maskEditing ? 255 : alpha}
             brush={brush}
             zoom={zoom}
             pan={pan}
@@ -1971,6 +2079,10 @@ export function EditorScreen() {
           onAssignGroup={assignGroup}
           onRename={renameLayer}
           onClearLayer={clearLayer}
+          onToggleMask={toggleMask}
+          onToggleClipping={toggleClipping}
+          onEditMask={() => setMaskEditing((v) => !v)}
+          maskEditing={maskEditing}
           onAlphaLock={toggleAlphaLock}
         />
       )}

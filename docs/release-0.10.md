@@ -17,6 +17,17 @@
 - 工程：IndexedDB 即时落库 + 1.2s 自动保存；`.uvproj` 导入导出
 - 导出：1×/4×，Android 写 `Documents/LittleSquirrel/`
 
+## 新增
+
+- 图库 ⋮ →「导入图片（自动网格校正）」：选图后进入预览页，左侧原图、右侧校正结果；可手动改网格列/行（锁定原图比例）、切换中心/中位数采样，确认后再导入
+- 清理依赖：移除 `@jaames/iro`、`fflate`、`magic-wand-js`、`@capacitor/app`、`@capacitor/haptics`
+- 移除 `assets/External Package/perfectPixel-main.zip` 参考包
+
+## 新增
+
+- 图层蒙版：添加/删除/编辑，画笔显示、橡皮隐藏；导出与缩略图按蒙版裁剪
+- 剪贴蒙版：图层剪贴到下方图层，只显示在基底不透明区域
+
 ## 已知问题
 
 - 羽化未实现（掩码为 0/1）

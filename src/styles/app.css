@@ -1542,3 +1542,42 @@ input.hue-track::-webkit-slider-thumb {
   background: var(--green);
   border-color: var(--green);
 }
+
+
+.pp-page {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  background: #141416;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+
+.pp-body {
+  padding: 0 16px 32px;
+}
+
+.pp-previews {
+  display: flex;
+  gap: 12px;
+  justify-content: center;
+  margin: 4px 0 16px;
+}
+
+.pp-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #9a9aa0;
+}
+
+.pp-preview canvas {
+  width: 160px;
+  height: 160px;
+  border-radius: 10px;
+  border: 1px solid #303036;
+  background: #1b1b1e;
+}

@@ -21,6 +21,7 @@ export function serializeProject(project: Project): string {
   const layers = (project.layers ?? []).map((l) => ({
     ...l,
     pixels: toBase64(l.pixels),
+    mask: l.mask ? toBase64(l.mask) : undefined,
   }));
   return JSON.stringify({
     format: 'pixeluv',
@@ -40,6 +41,7 @@ export function parseProject(text: string): Project {
     ...l,
     pixels:
       typeof l.pixels === 'string' ? fromBase64(l.pixels) : new Uint8ClampedArray(l.pixels),
+    mask: typeof l.mask === 'string' ? fromBase64(l.mask) : l.mask,
   }));
   return { ...p, layers, activeLayerId: p.activeLayerId ?? layers[0]?.id };
 }

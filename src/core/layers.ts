@@ -62,6 +62,15 @@ export function activeLayer(layers: Layer[], activeId?: string): Layer {
  * 一次性合成（缩略图 / 导出用）。
  * 逐层 putImageData 到临时画布，再用 Canvas 的混合模式叠加。
  */
+function maskCanvas(mask: Uint8ClampedArray, w: number, h: number): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d');
+  if (ctx) ctx.putImageData(new ImageData(new Uint8ClampedArray(mask), w, h), 0, 0);
+  return c;
+}
+
 export function compositeLayers(
   layers: Layer[],
   width: number,
@@ -79,14 +88,39 @@ export function compositeLayers(
   const tctx = tmp.getContext('2d');
   if (!tctx) return new Uint8ClampedArray(width * height * 4);
 
+  let clipBase: Layer | null = null;
   for (const layer of [...layers].reverse()) {
+    if (!layer.clipping) clipBase = layer;
     if (!layer.visible || layer.opacity <= 0) continue;
     tctx.clearRect(0, 0, width, height);
+    tctx.globalCompositeOperation = 'source-over';
     tctx.putImageData(
       new ImageData(new Uint8ClampedArray(layer.pixels), width, height),
       0,
       0,
     );
+    if (layer.mask) {
+      tctx.globalCompositeOperation = 'destination-in';
+      tctx.drawImage(maskCanvas(layer.mask, width, height), 0, 0);
+      tctx.globalCompositeOperation = 'source-over';
+    }
+    if (layer.clipping && clipBase && clipBase.id !== layer.id) {
+      const base = document.createElement('canvas');
+      base.width = width;
+      base.height = height;
+      const bctx = base.getContext('2d');
+      if (bctx) {
+        bctx.putImageData(new ImageData(new Uint8ClampedArray(clipBase.pixels), width, height), 0, 0);
+        if (clipBase.mask) {
+          bctx.globalCompositeOperation = 'destination-in';
+          bctx.drawImage(maskCanvas(clipBase.mask, width, height), 0, 0);
+          bctx.globalCompositeOperation = 'source-over';
+        }
+        tctx.globalCompositeOperation = 'destination-in';
+        tctx.drawImage(base, 0, 0);
+        tctx.globalCompositeOperation = 'source-over';
+      }
+    }
     ctx.globalAlpha = layer.opacity;
     ctx.globalCompositeOperation = BLEND_TO_GCO[layer.blend] ?? 'source-over';
     ctx.drawImage(tmp, 0, 0);

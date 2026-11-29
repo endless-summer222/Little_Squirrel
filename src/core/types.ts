@@ -26,6 +26,10 @@ export interface Layer {
   opacity: number; // 0..1
   blend: BlendMode;
   pixels: Uint8ClampedArray;
+  /** 可选图层蒙版：RGBA，使用 alpha 通道作为可见度 */
+  mask?: Uint8ClampedArray;
+  /** 剪贴到下方图层：只显示在下方图层不透明的区域 */
+  clipping?: boolean;
   alphaLock?: boolean;
   groupId?: string | null;
 }

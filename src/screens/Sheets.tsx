@@ -551,6 +551,10 @@ export function LayersSheet({
   onRename,
   onClearLayer,
   onAlphaLock,
+  onToggleMask,
+  onEditMask,
+  onToggleClipping,
+  maskEditing,
 }: {
   layers: Layer[];
   groups: LayerGroup[];
@@ -570,6 +574,10 @@ export function LayersSheet({
   onRename: (id: string, name: string) => void;
   onClearLayer: () => void;
   onAlphaLock: (id: string) => void;
+  onToggleMask: () => void;
+  onEditMask: () => void;
+  onToggleClipping: () => void;
+  maskEditing: boolean;
 }) {
   const active = layers.find((l) => l.id === activeId) ?? layers[layers.length - 1];
   const [renaming, setRenaming] = useState(false);
@@ -786,6 +794,21 @@ export function LayersSheet({
         >
           透明锁
         </button>
+        <button className={`chipbtn ${active?.mask ? 'on' : ''}`} onClick={onToggleMask}>
+          {active?.mask ? '删除蒙版' : '蒙版'}
+        </button>
+        <button
+          className={`chipbtn ${active?.clipping ? 'on' : ''}`}
+          onClick={onToggleClipping}
+          disabled={active ? layers[layers.length - 1]?.id === active.id : true}
+        >
+          剪贴蒙版
+        </button>
+        {active?.mask && (
+          <button className={`chipbtn ${maskEditing ? 'on' : ''}`} onClick={onEditMask}>
+            编辑蒙版
+          </button>
+        )}
         <button className="chipbtn danger" onClick={onDelete}>
           删除
         </button>
