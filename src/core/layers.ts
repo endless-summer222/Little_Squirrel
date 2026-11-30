@@ -75,12 +75,17 @@ export function compositeLayers(
   layers: Layer[],
   width: number,
   height: number,
+  bgColor?: string | null,
 ): Uint8ClampedArray {
   const out = document.createElement('canvas');
   out.width = width;
   out.height = height;
   const ctx = out.getContext('2d');
   if (!ctx) return new Uint8ClampedArray(width * height * 4);
+  if (bgColor) {
+    ctx.fillStyle = bgColor;
+    ctx.fillRect(0, 0, width, height);
+  }
 
   const tmp = document.createElement('canvas');
   tmp.width = width;

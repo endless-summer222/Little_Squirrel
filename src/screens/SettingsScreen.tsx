@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ChevronLeft } from '../components/icons';
 import { storageEstimate } from '../core/db';
 import { loadSettings, resetSettings, saveSettings, type AppSettings } from '../core/settings';
+import { getLang, setLang } from '../core/i18n';
 
 function Toggle({ on, onChange }: { on: boolean; onChange: (v: boolean) => void }) {
   return (
@@ -78,7 +79,14 @@ export function SettingsScreen({ onBack }: { onBack: () => void }) {
             </div>
             <div className="settings-row">
               <span>语言</span>
-              <span className="muted">简体中文</span>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button className={`chipbtn ${getLang() === 'zh' ? 'on' : ''}`} onClick={() => setLang('zh')}>
+                  中文
+                </button>
+                <button className={`chipbtn ${getLang() === 'en' ? 'on' : ''}`} onClick={() => setLang('en')}>
+                  English
+                </button>
+              </div>
             </div>
             <div className="settings-row">
               <span>版本</span>

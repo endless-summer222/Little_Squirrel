@@ -75,6 +75,8 @@ import {
   OverlaySheet,
 } from './Sheets';
 import { saveProjectPng } from '../core/export';
+import { warpContent, type Pt } from '../core/transform';
+import { TransformSheet } from './TransformSheet';
 import { loadSettings, saveSettings } from '../core/settings';
 
 const DEFAULT_SWATCHES = ['#1F2937', '#111827', '#0B1220', '#0F172A', '#4B5563', '#94A3B8'];
@@ -176,6 +178,7 @@ export function EditorScreen() {
   const resizeProject = useApp((s) => s.resizeProject);
   const updateProjectPalette = useApp((s) => s.updateProjectPalette);
   const updateProjectColor = useApp((s) => s.updateProjectColor);
+  const updateProjectBg = useApp((s) => s.updateProjectBg);
   const showToast = useApp((s) => s.showToast);
 
   const width = project?.width ?? 64;
@@ -211,6 +214,9 @@ export function EditorScreen() {
   const [dropSize, setDropSize] = useState(1);
   const [polyUndoToken, setPolyUndoToken] = useState(0);
   const [polyCloseToken, setPolyCloseToken] = useState(0);
+  const [transformData, setTransformData] = useState<
+    { pixels: Uint8ClampedArray; w: number; h: number; bx: number; by: number } | null
+  >(null);
   const [bucketAll, setBucketAll] = useState(false);
   const handTimer = useRef(0);
   const [brush, setBrush] = useState(1);
@@ -268,6 +274,7 @@ export function EditorScreen() {
   const [fps, setFps] = useState(0);
   const toolBtnRef = useRef<HTMLButtonElement>(null);
   const modeBtnRef = useRef<HTMLButtonElement>(null);
+  const [bgColor, setBgColor] = useState<string | null>(() => project?.bgColor ?? null);
   const [gridColor, setGridColor] = useState(() =>
     typeof localStorage === 'undefined' ? '#FFFFFF' : localStorage.getItem('pixeluv.gridColor') ?? '#FFFFFF',
   );
@@ -316,8 +323,11 @@ export function EditorScreen() {
   const syncHist = () => setHist({ u: undoRef.current.length, r: redoRef.current.length });
 
   const snapBytes = (snap: Snap): number => {
-    if (snap.kind === 'layer') return snap.pixels.byteLength + 64;
-    return snap.layers.reduce((n, l) => n + l.pixels.byteLength + 128, 0);
+    if (snap.kind === 'layer') return snap.pixels.byteLength + (snap.mask?.byteLength ?? 0) + 64;
+    return snap.layers.reduce(
+      (n, l) => n + l.pixels.byteLength + (l.mask?.byteLength ?? 0) + 128,
+      0,
+    );
   };
 
   const trimUndo = () => {
@@ -391,7 +401,13 @@ export function EditorScreen() {
     ctx.save();
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
     ctx.clearRect(rect.x, rect.y, rect.w, rect.h);
+    if (bgColor) {
+      ctx.fillStyle = bgColor;
+      ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
+    }
     if (overlay?.visible && overlayImg.current?.complete) {
       ctx.globalAlpha = overlay.opacity;
       ctx.drawImage(
@@ -533,6 +549,7 @@ export function EditorScreen() {
           : l,
       );
       setLayers(current);
+      if (snap.id === activeId && !snap.mask) setMaskEditing(false);
       rebuild(current);
       return;
     }
@@ -549,6 +566,7 @@ export function EditorScreen() {
         kind: 'layer',
         id: snap.id,
         pixels: l ? cloneBuffer(l.pixels) : new Uint8ClampedArray(0),
+        mask: l?.mask ? cloneBuffer(l.mask) : null,
       };
     }
     return { kind: 'doc', layers: cloneLayers(layers), activeId };
@@ -669,6 +687,18 @@ export function EditorScreen() {
   }, [layers, activeId, groups]);
 
   useEffect(() => {
+    rebuild(layersRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bgColor]);
+
+  useEffect(() => {
+    if (!project) return;
+    const t = window.setTimeout(() => updateProjectBg(project.id, bgColor), 300);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bgColor]);
+
+  useEffect(() => {
     if (!project) return;
     const t = window.setTimeout(() => updateProjectColor(project.id, color, alpha), 400);
     return () => window.clearTimeout(t);
@@ -744,7 +774,7 @@ export function EditorScreen() {
   };
 
   const toggleClipping = () => {
-    if (!active) return;
+    if (!active || layers[layers.length - 1]?.id === active.id) return;
     pushDoc();
     const next = layers.map((l) => (l.id === active.id ? { ...l, clipping: !l.clipping } : l));
     applyDoc(next, active.id);
@@ -776,8 +806,11 @@ export function EditorScreen() {
   const clearLayer = () => {
     if (!active) return;
     pushLayerSnap();
-    active.pixels.fill(0);
-    rebuild(layers);
+    const next = layers.map((l) =>
+      l.id === active.id ? { ...l, pixels: new Uint8ClampedArray(width * height * 4) } : l,
+    );
+    setLayers(next);
+    rebuild(next);
   };
 
   const reorderLayers = (from: number, to: number) => {
@@ -1005,7 +1038,12 @@ export function EditorScreen() {
 
   const pushLayerSnap = () => {
     if (!active) return;
-    undoRef.current.push({ kind: 'layer', id: active.id, pixels: cloneBuffer(active.pixels) });
+    undoRef.current.push({
+      kind: 'layer',
+      id: active.id,
+      pixels: cloneBuffer(active.pixels),
+      mask: active.mask ? cloneBuffer(active.mask) : null,
+    });
     trimUndo();
     redoRef.current = [];
     syncHist();
@@ -1251,6 +1289,41 @@ export function EditorScreen() {
   const selGrow = (n: number) => selection && setSelMask(morphMask(selection.mask, width, height, n));
   const featherSelection = (r: number) =>
     selection && setSelMask(featherMask(selection.mask, width, height, r));
+
+  const openTransform = () => {
+    if (!active || !selection) return;
+    const b = selection.bounds;
+    setTransformData({
+      pixels: extractMasked(b.x, b.y, b.w, b.h, selection.mask),
+      w: b.w,
+      h: b.h,
+      bx: b.x,
+      by: b.y,
+    });
+  };
+
+  const applyTransform = (corners: [Pt, Pt, Pt, Pt]) => {
+    if (!active || !selection || !transformData) return;
+    pushLayerSnap();
+    const result = warpContent(transformData.pixels, transformData.w, transformData.h, corners);
+    clearMaskPixels(active.pixels, selection.mask);
+    blitContent(active.pixels, {
+      x: transformData.bx + result.originX,
+      y: transformData.by + result.originY,
+      w: result.width,
+      h: result.height,
+      pixels: result.pixels,
+    });
+    const nx = Math.max(0, transformData.bx + result.originX);
+    const ny = Math.max(0, transformData.by + result.originY);
+    const nw = Math.max(1, result.width);
+    const nh = Math.max(1, result.height);
+    setSelMask(rectMask(width, height, { x: nx, y: ny, w: nw, h: nh }));
+    setTransformData(null);
+    paintLayerCanvas(active);
+    recomposite(fullRect(width, height), layers);
+    setVersion((v) => v + 1);
+  };
   const selFill = () => {
     if (!active || !selection) return;
     pushLayerSnap();
@@ -1566,6 +1639,7 @@ export function EditorScreen() {
           <button
             className="icon-btn chev"
             aria-label="上一个图层"
+            disabled={layers.length < 2}
             onClick={() => {
               if (layers.length < 2) return;
               setActiveId(layers[(activeIndex + 1) % layers.length].id);
@@ -1580,6 +1654,7 @@ export function EditorScreen() {
           <button
             className="icon-btn chev"
             aria-label="下一个图层"
+            disabled={layers.length < 2}
             onClick={() => {
               if (layers.length < 2) return;
               setActiveId(layers[(activeIndex - 1 + layers.length) % layers.length].id);
@@ -1775,6 +1850,10 @@ export function EditorScreen() {
                   ))}
             </DropMenu>
           </div>
+          <button className="sel-btn" disabled={!selection || !!floating} onClick={openTransform}>
+            <Move size={22} />
+            <span>变换</span>
+          </button>
           {selTool === 'polygon' && !floating && (
             <button className="sel-btn" onClick={() => setPolyUndoToken((v) => v + 1)}>
               <Undo size={22} />
@@ -2104,8 +2183,16 @@ export function EditorScreen() {
           onClearLayer={clearLayer}
           onToggleMask={toggleMask}
           onToggleClipping={toggleClipping}
-          onEditMask={() => setMaskEditing((v) => !v)}
+          onEditMask={() => {
+            if (active.mask) setMaskEditing((v) => !v);
+          }}
           maskEditing={maskEditing}
+          bgColor={bgColor}
+          onBgColor={(c) => {
+            setBgColor(c);
+            if (project) updateProjectBg(project.id, c);
+            rebuild(layersRef.current);
+          }}
           width={width}
           height={height}
           onAlphaLock={toggleAlphaLock}
@@ -2218,6 +2305,15 @@ export function EditorScreen() {
         />
       )}
       {sheet === 'help' && <HelpSheet />}
+      {transformData && (
+        <TransformSheet
+          pixels={transformData.pixels}
+          width={transformData.w}
+          height={transformData.h}
+          onCancel={() => setTransformData(null)}
+          onApply={applyTransform}
+        />
+      )}
     </div>
   );
 }

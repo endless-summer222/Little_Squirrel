@@ -50,7 +50,7 @@ function FileCard({
 }) {
   const pixels = useMemo(() => {
     if (project.layers && project.layers.length > 0) {
-      return compositeLayers(ensureLayers(project), project.width, project.height);
+      return compositeLayers(ensureLayers(project), project.width, project.height, project.bgColor);
     }
     return createDemoTexture(Math.max(project.width, project.height), project.id);
   }, [project]);
@@ -63,6 +63,7 @@ function FileCard({
       data-project={project.id}
       aria-label={`编辑 ${project.name}`}
       onPointerDown={onDrag}
+      onContextMenu={(e) => e.preventDefault()}
       onClick={onOpen}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') onOpen();
@@ -112,6 +113,7 @@ function FolderCard({
       data-folder={project.id}
       aria-label={`打开文件夹 ${project.name}`}
       onPointerDown={onDrag}
+      onContextMenu={(e) => e.preventDefault()}
       onClick={onOpen}
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') onOpen();
@@ -178,70 +180,102 @@ export function LibraryScreen() {
   const openProject = useApp((s) => s.openProject);
   const dragTimer = useRef(0);
   const dragPos = useRef({ x: 0, y: 0 });
+  const dragPointerId = useRef<number | null>(null);
 
   const startDrag = (id: string) => (e: React.PointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('.card-menu')) return;
+    if (!e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    if (dragPointerId.current !== null) return;
+
+    e.preventDefault();
+    const pointerId = e.pointerId;
+    const card = e.currentTarget;
+    card.setPointerCapture(pointerId);
+    dragPointerId.current = pointerId;
     dragPos.current = { x: e.clientX, y: e.clientY };
     window.clearTimeout(dragTimer.current);
-    const cancel = () => {
-      window.clearTimeout(dragTimer.current);
-      dragTimer.current = 0;
-    };
-    window.addEventListener('pointerup', cancel, { once: true });
-    window.addEventListener('pointercancel', cancel, { once: true });
-    dragTimer.current = window.setTimeout(() => {
+
+    const removePendingListeners = () => {
       window.removeEventListener('pointerup', cancel);
       window.removeEventListener('pointercancel', cancel);
+    };
+    const cancel = (event: PointerEvent) => {
+      if (event.pointerId !== pointerId) return;
+      window.clearTimeout(dragTimer.current);
+      dragTimer.current = 0;
+      dragPointerId.current = null;
+      removePendingListeners();
+    };
+    window.addEventListener('pointerup', cancel);
+    window.addEventListener('pointercancel', cancel);
+    dragTimer.current = window.setTimeout(() => {
+      dragTimer.current = 0;
+      removePendingListeners();
       setDragId(id);
       suppressClick.current = true;
-      setDragPoint({ x: e.clientX, y: e.clientY });
+      setDragPoint(dragPos.current);
       if (navigator.vibrate) navigator.vibrate(8);
     }, 220);
   };
 
   useEffect(() => {
     if (!dragId) return;
+    const pointerId = dragPointerId.current;
+    if (pointerId === null) return;
+
+    const targetAt = (x: number, y: number) =>
+      document
+        .elementFromPoint(x, y)
+        ?.closest('[data-folder],[data-project]') as HTMLElement | null;
+
     const move = (e: PointerEvent) => {
+      if (e.pointerId !== pointerId) return;
       dragPos.current = { x: e.clientX, y: e.clientY };
       setDragPoint({ x: e.clientX, y: e.clientY });
-      const el = document
-        .elementFromPoint(e.clientX, e.clientY)
-        ?.closest('[data-folder],[data-project]') as HTMLElement | null;
+      const el = targetAt(e.clientX, e.clientY);
       if (el?.dataset.folder) setDropTarget({ type: 'folder', id: el.dataset.folder });
       else if (el?.dataset.project && el.dataset.project !== dragId) {
         setDropTarget({ type: 'project', id: el.dataset.project });
       } else setDropTarget(null);
     };
-    const up = () => {
-      const el = document
-        .elementFromPoint(dragPos.current.x, dragPos.current.y)
-        ?.closest('[data-folder],[data-project]') as HTMLElement | null;
-      const folderId2 = el?.dataset.folder ?? null;
-      const projectId2 = el?.dataset.project ?? null;
-      if (folderId2 && dragId !== folderId2) {
-        moveProjectToFolder(dragId, folderId2);
-        setSortKey('custom');
-      } else if (projectId2 && projectId2 !== dragId) {
-        const ids = projects
-          .filter((p) => p.folderId === folderId)
-          .map((p) => p.id)
-          .filter((id) => id !== dragId);
-        const idx = ids.indexOf(projectId2);
-        ids.splice(idx < 0 ? ids.length : idx, 0, dragId);
-        reorderProjects(ids);
-        setSortKey('custom');
+    const finish = (e: PointerEvent, commitDrop: boolean) => {
+      if (e.pointerId !== pointerId) return;
+      dragPos.current = { x: e.clientX, y: e.clientY };
+      if (commitDrop) {
+        const el = targetAt(e.clientX, e.clientY);
+        const folderId2 = el?.dataset.folder ?? null;
+        const projectId2 = el?.dataset.project ?? null;
+        if (folderId2 && dragId !== folderId2) {
+          moveProjectToFolder(dragId, folderId2);
+          setSortKey('custom');
+        } else if (projectId2 && projectId2 !== dragId) {
+          const ids = projects
+            .filter((p) => p.folderId === folderId)
+            .map((p) => p.id)
+            .filter((id) => id !== dragId);
+          const idx = ids.indexOf(projectId2);
+          ids.splice(idx < 0 ? ids.length : idx, 0, dragId);
+          reorderProjects(ids);
+          setSortKey('custom');
+        }
       }
+      dragPointerId.current = null;
       setDragId(null);
       setDropTarget(null);
       window.setTimeout(() => {
         suppressClick.current = false;
       }, 260);
     };
+    const up = (e: PointerEvent) => finish(e, true);
+    const cancel = (e: PointerEvent) => finish(e, false);
+
     window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up, { once: true });
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', cancel);
     return () => {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', cancel);
     };
   }, [dragId, projects, folderId]);
 
@@ -568,6 +602,18 @@ export function LibraryScreen() {
             >
               重命名
             </button>
+            {menuProject.kind === 'file' && menuProject.folderId && (
+              <button
+                className="menu-row"
+                onClick={() => {
+                  moveProjectToFolder(menuProject.id, null);
+                  setMenuId(null);
+                  showToast('已移出文件夹');
+                }}
+              >
+                移出文件夹
+              </button>
+            )}
             {menuProject.kind === 'file' && (
               <>
                 <button

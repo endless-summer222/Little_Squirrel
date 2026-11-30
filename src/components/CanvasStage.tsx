@@ -262,14 +262,14 @@ export function CanvasStage({
       if (selTool === 'rect') {
         const x = Math.min(shape.start.x, shape.cur.x) * zoom + pan.x;
         const y = Math.min(shape.start.y, shape.cur.y) * zoom + pan.y;
-        const rw = Math.abs(shape.cur.x - shape.start.x) * zoom;
-        const rh = Math.abs(shape.cur.y - shape.start.y) * zoom;
+        const rw = (Math.abs(shape.cur.x - shape.start.x) + 1) * zoom;
+        const rh = (Math.abs(shape.cur.y - shape.start.y) + 1) * zoom;
         ctx.rect(x, y, rw, rh);
       } else if (selTool === 'ellipse') {
         const x = Math.min(shape.start.x, shape.cur.x) * zoom + pan.x;
         const y = Math.min(shape.start.y, shape.cur.y) * zoom + pan.y;
-        const rw = Math.abs(shape.cur.x - shape.start.x) * zoom;
-        const rh = Math.abs(shape.cur.y - shape.start.y) * zoom;
+        const rw = (Math.abs(shape.cur.x - shape.start.x) + 1) * zoom;
+        const rh = (Math.abs(shape.cur.y - shape.start.y) + 1) * zoom;
         ctx.ellipse(x + rw / 2, y + rh / 2, rw / 2, rh / 2, 0, 0, Math.PI * 2);
       } else {
         shape.points.forEach((pt, i) => {
@@ -683,10 +683,13 @@ export function CanvasStage({
         onMoveEnd();
       }
       if (shape) {
-        const x = Math.min(shape.start.x, shape.cur.x);
-        const y = Math.min(shape.start.y, shape.cur.y);
-        const rw = Math.abs(shape.cur.x - shape.start.x) + 1;
-        const rh = Math.abs(shape.cur.y - shape.start.y) + 1;
+        const end = toTexel(e.clientX, e.clientY);
+        const ex = Math.max(0, Math.min(width - 1, end.x));
+        const ey = Math.max(0, Math.min(height - 1, end.y));
+        const x = Math.min(shape.start.x, ex);
+        const y = Math.min(shape.start.y, ey);
+        const rw = Math.abs(ex - shape.start.x) + 1;
+        const rh = Math.abs(ey - shape.start.y) + 1;
         if (selTool === 'rect' && rw > 1 && rh > 1) {
           onSelectShape({ kind: 'rect', rect: { x, y, w: rw, h: rh } });
         } else if (selTool === 'ellipse' && rw > 1 && rh > 1) {

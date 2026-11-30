@@ -63,6 +63,7 @@ interface AppState {
   importFullProject: (project: Project) => void;
   updateProjectPalette: (id: string, palette: string[]) => void;
   updateProjectColor: (id: string, color: string, alpha: number) => void;
+  updateProjectBg: (id: string, bgColor: string | null) => void;
   resizeProject: (id: string, width: number, height: number, layers: Layer[]) => void;
   moveProjectToFolder: (id: string, folderId: string | null) => void;
   reorderProjects: (ids: string[]) => void;
@@ -356,6 +357,18 @@ export const useApp = create<AppState>((set, get) => ({
       projects: s.projects.map((p) => {
         if (p.id !== id) return p;
         updated = { ...p, width, height, layers, updatedAt: new Date().toISOString().slice(0, 10) };
+        return updated;
+      }),
+    }));
+    if (updated) persist(updated);
+  },
+
+  updateProjectBg: (id, bgColor) => {
+    let updated: Project | undefined;
+    set((s) => ({
+      projects: s.projects.map((p) => {
+        if (p.id !== id) return p;
+        updated = { ...p, bgColor };
         return updated;
       }),
     }));

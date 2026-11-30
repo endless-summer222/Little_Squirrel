@@ -184,6 +184,10 @@ button {
   background: var(--card);
   transition: transform 120ms var(--ease);
   text-align: left;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .card:active {
@@ -844,6 +848,36 @@ select {
   color: var(--text);
   font-size: 12px;
   padding: 0 6px;
+}
+
+.layer-action-row > span {
+  flex: none;
+}
+
+.layer-action-select {
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+
+.layer-action-select:focus-visible {
+  border-color: var(--green);
+  outline: 2px solid rgba(157, 255, 235, 0.2);
+  outline-offset: 1px;
+}
+
+.layer-action-select:disabled {
+  opacity: 0.45;
+}
+
+.layer-action-select option:disabled {
+  color: #707078;
+}
+
+.layer-rename-row .name-input {
+  min-width: 0;
 }
 
 .color-preview {
@@ -1669,4 +1703,15 @@ input.hue-track::-webkit-slider-thumb {
   margin-top: 2px;
   font-size: 11px;
   color: #9dffeb;
+}
+
+
+.transform-canvas {
+  display: block;
+  width: min(320px, 92vw);
+  height: auto;
+  margin: 8px auto 14px;
+  border-radius: 12px;
+  border: 1px solid #303036;
+  touch-action: none;
 }

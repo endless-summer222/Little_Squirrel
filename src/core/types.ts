@@ -63,6 +63,7 @@ export interface Project {
   palette?: string[];
   color?: string;
   alpha?: number;
+  bgColor?: string | null;
   /** 旧版本（单缓冲）兼容字段 */
   pixels?: Uint8ClampedArray;
 }
