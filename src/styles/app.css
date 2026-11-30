@@ -1715,3 +1715,130 @@ input.hue-track::-webkit-slider-thumb {
   border: 1px solid #303036;
   touch-action: none;
 }
+
+
+.transform-bar {
+  padding: 6px 10px 8px;
+  border-top: 1px solid #2c2c31;
+}
+
+
+.sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-right: 10px;
+}
+
+.sheet-head h3 {
+  margin: 6px 0 10px 16px;
+}
+
+.sheet-actions {
+  display: flex;
+  align-items: center;
+  gap: 0;
+}
+
+.sheet-actions .icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  color: var(--text-2);
+}
+
+.sheet-actions .icon-btn.on {
+  color: var(--green);
+}
+
+.card-layer {
+  position: relative;
+}
+
+.lname-top {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.lock-dot {
+  font-size: 11px;
+  opacity: 0.8;
+}
+
+.layer-chev {
+  margin-left: auto;
+  width: 30px;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-2);
+  border: 0;
+}
+
+.layer-chev:active {
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text);
+}
+
+.layer-menu {
+  position: fixed;
+  z-index: 60;
+  width: 184px;
+  padding: 6px;
+  border-radius: 12px;
+  background: #26262b;
+  border: 1px solid #3c3c43;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+}
+
+.layer-menu button {
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: transparent;
+  color: #ececf0;
+  font-size: 13px;
+}
+
+.layer-menu button:hover {
+  background: #34343b;
+}
+
+.layer-menu button:disabled {
+  opacity: 0.35;
+}
+
+.layer-menu button.danger {
+  color: #ff8b8b;
+}
+
+.mask-tag {
+  display: inline-block;
+  margin-top: 2px;
+  margin-right: 4px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-size: 10px;
+  color: #9dffeb;
+  background: rgba(157, 255, 235, 0.12);
+}
+
+
+.layer-menu-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 59;
+  background: transparent;
+}
+
+
+.layer-menu::-webkit-scrollbar {
+  display: none;
+}

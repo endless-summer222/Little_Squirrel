@@ -31,6 +31,7 @@ export function warpContent(
   sw: number,
   sh: number,
   corners: [Pt, Pt, Pt, Pt],
+  bend = 0,
 ): WarpResult {
   const xs = corners.map((c) => c.x);
   const ys = corners.map((c) => c.y);
@@ -63,8 +64,10 @@ export function warpContent(
       }
       if (!tri) continue;
       const [u, v, wgt] = tri;
-      const sx = Math.round(u * sa.x + v * sb.x + wgt * sc.x);
-      const sy = Math.round(u * sa.y + v * sb.y + wgt * sc.y);
+      const uu = u * sa.x + v * sb.x + wgt * sc.x;
+      const vv = u * sa.y + v * sb.y + wgt * sc.y;
+      const sx = Math.round(uu + (bend ? Math.sin((vv / sh) * Math.PI) * bend : 0));
+      const sy = Math.round(vv + (bend ? Math.sin((uu / sw) * Math.PI) * bend : 0));
       if (sx < 0 || sy < 0 || sx >= sw || sy >= sh) continue;
       const si = (sy * sw + sx) * 4;
       if (src[si + 3] === 0) continue;

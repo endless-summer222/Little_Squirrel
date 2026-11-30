@@ -76,7 +76,6 @@ import {
 } from './Sheets';
 import { saveProjectPng } from '../core/export';
 import { warpContent, type Pt } from '../core/transform';
-import { TransformSheet } from './TransformSheet';
 import { loadSettings, saveSettings } from '../core/settings';
 
 const DEFAULT_SWATCHES = ['#1F2937', '#111827', '#0B1220', '#0F172A', '#4B5563', '#94A3B8'];
@@ -214,9 +213,16 @@ export function EditorScreen() {
   const [dropSize, setDropSize] = useState(1);
   const [polyUndoToken, setPolyUndoToken] = useState(0);
   const [polyCloseToken, setPolyCloseToken] = useState(0);
-  const [transformData, setTransformData] = useState<
-    { pixels: Uint8ClampedArray; w: number; h: number; bx: number; by: number } | null
-  >(null);
+  const [transformData, setTransformData] = useState<{
+    pixels: Uint8ClampedArray;
+    w: number;
+    h: number;
+    bx: number;
+    by: number;
+    mode: 'free' | 'distort' | 'warp';
+    bend: number;
+    corners: [Pt, Pt, Pt, Pt];
+  } | null>(null);
   const [bucketAll, setBucketAll] = useState(false);
   const handTimer = useRef(0);
   const [brush, setBrush] = useState(1);
@@ -275,6 +281,7 @@ export function EditorScreen() {
   const toolBtnRef = useRef<HTMLButtonElement>(null);
   const modeBtnRef = useRef<HTMLButtonElement>(null);
   const [bgColor, setBgColor] = useState<string | null>(() => project?.bgColor ?? null);
+  const bgColorRef = useRef<string | null>(project?.bgColor ?? null);
   const [gridColor, setGridColor] = useState(() =>
     typeof localStorage === 'undefined' ? '#FFFFFF' : localStorage.getItem('pixeluv.gridColor') ?? '#FFFFFF',
   );
@@ -404,8 +411,8 @@ export function EditorScreen() {
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
     ctx.clearRect(rect.x, rect.y, rect.w, rect.h);
-    if (bgColor) {
-      ctx.fillStyle = bgColor;
+    if (bgColorRef.current) {
+      ctx.fillStyle = bgColorRef.current;
       ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
     }
     if (overlay?.visible && overlayImg.current?.complete) {
@@ -687,6 +694,7 @@ export function EditorScreen() {
   }, [layers, activeId, groups]);
 
   useEffect(() => {
+    bgColorRef.current = bgColor;
     rebuild(layersRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bgColor]);
@@ -773,18 +781,21 @@ export function EditorScreen() {
     showToast(mode === 'canvas' ? `画布已改为 ${nw}×${nh}` : `图像已缩放为 ${nw}×${nh}`);
   };
 
-  const toggleClipping = () => {
-    if (!active || layers[layers.length - 1]?.id === active.id) return;
+  const toggleClipping = (id?: string) => {
+    const target = id ? layers.find((l) => l.id === id) : active;
+    if (!target || layers[layers.length - 1]?.id === target.id) return;
     pushDoc();
-    const next = layers.map((l) => (l.id === active.id ? { ...l, clipping: !l.clipping } : l));
-    applyDoc(next, active.id);
+    const next = layers.map((l) => (l.id === target.id ? { ...l, clipping: !l.clipping } : l));
+    applyDoc(next, target.id);
   };
 
-  const toggleMask = () => {
-    if (!active) return;
+  const toggleMask = (id?: string) => {
+    const target = id ? layers.find((l) => l.id === id) : active;
+    if (!target) return;
+    setActiveId(target.id);
     pushLayerSnap();
-    if (active.mask) {
-      const next = layers.map((l) => (l.id === active.id ? { ...l, mask: undefined } : l));
+    if (target.mask) {
+      const next = layers.map((l) => (l.id === target.id ? { ...l, mask: undefined } : l));
       setLayers(next);
       setMaskEditing(false);
       rebuild(next);
@@ -797,17 +808,19 @@ export function EditorScreen() {
       buf[i * 4 + 2] = 255;
       buf[i * 4 + 3] = 255;
     }
-    const next = layers.map((l) => (l.id === active.id ? { ...l, mask: buf } : l));
+    const next = layers.map((l) => (l.id === target.id ? { ...l, mask: buf } : l));
     setLayers(next);
     setMaskEditing(true);
     rebuild(next);
   };
 
-  const clearLayer = () => {
-    if (!active) return;
+  const clearLayer = (id?: string) => {
+    const target = id ? layers.find((l) => l.id === id) : active;
+    if (!target) return;
+    setActiveId(target.id);
     pushLayerSnap();
     const next = layers.map((l) =>
-      l.id === active.id ? { ...l, pixels: new Uint8ClampedArray(width * height * 4) } : l,
+      l.id === target.id ? { ...l, pixels: new Uint8ClampedArray(width * height * 4) } : l,
     );
     setLayers(next);
     rebuild(next);
@@ -849,25 +862,71 @@ export function EditorScreen() {
     applyDoc(next, layer.id);
   };
 
-  const duplicateLayer = () => {
-    if (!active) return;
+  const duplicateLayer = (id?: string) => {
+    const target = id ? layers.find((l) => l.id === id) : active;
+    if (!target) return;
     pushDoc();
-    const copy = createLayer(width, height, `${active.name} 副本`, cloneBuffer(active.pixels));
-    copy.opacity = active.opacity;
-    copy.blend = active.blend;
-    copy.groupId = active.groupId ?? null;
-    const idx = Math.max(0, layers.findIndex((l) => l.id === active.id));
+    const copy = createLayer(width, height, `${target.name} 副本`, cloneBuffer(target.pixels));
+    copy.opacity = target.opacity;
+    copy.blend = target.blend;
+    copy.groupId = target.groupId ?? null;
+    const idx = Math.max(0, layers.findIndex((l) => l.id === target.id));
     const next = [...layers];
     next.splice(idx, 0, copy);
     applyDoc(next, copy.id);
   };
 
-  const deleteLayer = () => {
-    if (layers.length <= 1 || !active) return;
+  const deleteLayer = (id?: string) => {
+    const target = id ? layers.find((l) => l.id === id) : active;
+    if (layers.length <= 1 || !target) return;
     pushDoc();
-    const idx = layers.findIndex((l) => l.id === active.id);
-    const next = layers.filter((l) => l.id !== active.id);
+    const idx = layers.findIndex((l) => l.id === target.id);
+    const next = layers.filter((l) => l.id !== target.id);
     applyDoc(next, next[Math.min(idx, next.length - 1)].id);
+  };
+
+  const toggleLock = (id: string) => {
+    pushDoc();
+    const next = layers.map((l) => (l.id === id ? { ...l, locked: !l.locked } : l));
+    applyDoc(next, activeId);
+  };
+
+  const layerAction = (action: string, id: string) => {
+    const target = layers.find((l) => l.id === id);
+    if (!target) return;
+    if (action !== 'delete') setActiveId(id);
+    switch (action) {
+      case 'duplicate':
+        duplicateLayer(id);
+        break;
+      case 'merge':
+        mergeDown(id);
+        break;
+      case 'clear':
+        clearLayer(id);
+        break;
+      case 'alpha-lock':
+        toggleAlphaLock(id);
+        break;
+      case 'lock':
+        toggleLock(id);
+        break;
+      case 'mask':
+        toggleMask(id);
+        break;
+      case 'edit-mask':
+        if (target.mask) {
+          setActiveId(id);
+          setMaskEditing(true);
+        }
+        break;
+      case 'clipping':
+        toggleClipping(id);
+        break;
+      case 'delete':
+        deleteLayer(id);
+        break;
+    }
   };
 
   const addGroup = (parentId?: string) => {
@@ -1299,13 +1358,27 @@ export function EditorScreen() {
       h: b.h,
       bx: b.x,
       by: b.y,
+      mode: 'free',
+      bend: 0,
+      corners: [
+        { x: 0, y: 0 },
+        { x: b.w, y: 0 },
+        { x: b.w, y: b.h },
+        { x: 0, y: b.h },
+      ],
     });
   };
 
-  const applyTransform = (corners: [Pt, Pt, Pt, Pt]) => {
+  const applyTransform = () => {
     if (!active || !selection || !transformData) return;
     pushLayerSnap();
-    const result = warpContent(transformData.pixels, transformData.w, transformData.h, corners);
+    const result = warpContent(
+      transformData.pixels,
+      transformData.w,
+      transformData.h,
+      transformData.corners,
+      transformData.mode === 'warp' ? transformData.bend : 0,
+    );
     clearMaskPixels(active.pixels, selection.mask);
     blitContent(active.pixels, {
       x: transformData.bx + result.originX,
@@ -1609,9 +1682,10 @@ export function EditorScreen() {
     toggleFitZoom();
   };
 
-  const mergeDown = () => {
-    if (!active) return;
-    const idx = layers.findIndex((l) => l.id === active.id);
+  const mergeDown = (id?: string) => {
+    const target = id ? layers.find((l) => l.id === id) : active;
+    if (!target) return;
+    const idx = layers.findIndex((l) => l.id === target.id);
     if (idx < 0 || idx >= layers.length - 1) {
       showToast('最底层无法向下合并');
       return;
@@ -1619,7 +1693,7 @@ export function EditorScreen() {
     pushDoc();
     const below = layers[idx + 1];
     // 模型是「上面在前」，合成顺序需要下层在前
-    const merged = compositeLayers([below, active], width, height);
+    const merged = compositeLayers([below, target], width, height);
     const layer = createLayer(width, height, below.name, merged);
     layer.opacity = below.opacity;
     layer.blend = below.blend;
@@ -1715,6 +1789,51 @@ export function EditorScreen() {
             dropSize={dropSize}
             polyUndoToken={polyUndoToken}
             polyCloseToken={polyCloseToken}
+            transformCorners={
+              transformData
+                ? transformData.corners.map((c) => ({ x: transformData.bx + c.x, y: transformData.by + c.y }))
+                : null
+            }
+            onTransformCorner={(index, x, y) => {
+              setTransformData((prev) => {
+                if (!prev) return prev;
+                const nx = x - prev.bx;
+                const ny = y - prev.by;
+                const corners = [...prev.corners] as [Pt, Pt, Pt, Pt];
+                if (prev.mode === 'free') {
+                  const anchor = corners[(index + 2) % 4];
+                  const aspect = prev.w / prev.h;
+                  const rawW = Math.abs(nx - anchor.x);
+                  const rawH = Math.abs(ny - anchor.y);
+                  const w = Math.max(rawW, rawH * aspect, 1);
+                  const h = w / aspect;
+                  const minX = Math.min(anchor.x, anchor.x + (nx < anchor.x ? -w : w));
+                  const minY = Math.min(anchor.y, anchor.y + (ny < anchor.y ? -h : h));
+                  corners[0] = { x: minX, y: minY };
+                  corners[1] = { x: minX + w, y: minY };
+                  corners[2] = { x: minX + w, y: minY + h };
+                  corners[3] = { x: minX, y: minY + h };
+                } else {
+                  corners[index] = { x: nx, y: ny };
+                }
+                return { ...prev, corners };
+              });
+            }}
+            onTransformMove={(dx, dy) => {
+              setTransformData((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      corners: prev.corners.map((c) => ({ x: c.x + dx, y: c.y + dy })) as [
+                        Pt,
+                        Pt,
+                        Pt,
+                        Pt,
+                      ],
+                    }
+                  : prev,
+              );
+            }}
             gestureUndo={loadSettings().gestureUndo}
             gestureRedo={loadSettings().gestureRedo}
             hand={hand}
@@ -1950,7 +2069,7 @@ export function EditorScreen() {
           ) : null}
         </div>
       ) : (
-        <div className={`param-row ${tool === 'shade' ? 'shade' : ''}`}>
+        <div className={`param-row ${tool === 'shade' ? 'shade' : ''}`} style={transformData ? { display: 'none' } : undefined}>
 
 
         {(tool === 'pencil' || tool === 'eraser') && (
@@ -2079,6 +2198,37 @@ export function EditorScreen() {
         </div>
       )}
 
+      {transformData && (
+        <div className="transform-bar">
+          <div className="row" style={{ borderBottom: 0, gap: 6 }}>
+            {(['free', 'distort', 'warp'] as const).map((m) => (
+              <button
+                key={m}
+                className={`chipbtn ${transformData.mode === m ? 'on' : ''}`}
+                onClick={() => setTransformData({ ...transformData, mode: m })}
+              >
+                {{ free: '自由', distort: '扭曲', warp: '变形' }[m]}
+              </button>
+            ))}
+            {transformData.mode === 'warp' && (
+              <>
+                <span className="muted">弯曲</span>
+                <input
+                  type="range"
+                  min={-20}
+                  max={20}
+                  value={transformData.bend}
+                  onChange={(e) => setTransformData({ ...transformData, bend: Number(e.target.value) })}
+                />
+                <span className="val">{transformData.bend}</span>
+              </>
+            )}
+            <button className="chipbtn" onClick={() => setTransformData(null)}>取消</button>
+            <button className="primary" style={{ marginLeft: 'auto' }} onClick={applyTransform}>应用</button>
+          </div>
+        </div>
+      )}
+
       <div className="palette">
         <button className="wheel-btn" aria-label="颜色" onClick={() => setSheet('color')}>
           <span style={{ color, opacity: alpha / 255 }} />
@@ -2173,29 +2323,21 @@ export function EditorScreen() {
           onOpacity={setOpacity}
           onBlend={setBlend}
           onAdd={addLayer}
-          onDuplicate={duplicateLayer}
-          onDelete={deleteLayer}
-          onMerge={mergeDown}
           onAddGroup={addGroup}
           onToggleGroup={toggleGroup}
           onAssignGroup={assignGroup}
           onRename={renameLayer}
-          onClearLayer={clearLayer}
-          onToggleMask={toggleMask}
-          onToggleClipping={toggleClipping}
-          onEditMask={() => {
-            if (active.mask) setMaskEditing((v) => !v);
-          }}
-          maskEditing={maskEditing}
+          onLock={toggleLock}
+          onLayerAction={layerAction}
+          width={width}
+          height={height}
           bgColor={bgColor}
           onBgColor={(c) => {
+            bgColorRef.current = c;
             setBgColor(c);
             if (project) updateProjectBg(project.id, c);
             rebuild(layersRef.current);
           }}
-          width={width}
-          height={height}
-          onAlphaLock={toggleAlphaLock}
         />
       )}
       {sheet === 'resizeCanvas' && (
@@ -2305,15 +2447,7 @@ export function EditorScreen() {
         />
       )}
       {sheet === 'help' && <HelpSheet />}
-      {transformData && (
-        <TransformSheet
-          pixels={transformData.pixels}
-          width={transformData.w}
-          height={transformData.h}
-          onCancel={() => setTransformData(null)}
-          onApply={applyTransform}
-        />
-      )}
+
     </div>
   );
 }

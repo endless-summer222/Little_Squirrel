@@ -1,4 +1,5 @@
-﻿import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+﻿import { createPortal } from 'react-dom';
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { converter, formatHex } from 'culori';
 import { parseHex } from '../core/pixels';
 import type { BlendMode, Layer, LayerGroup } from '../core/types';
@@ -7,12 +8,16 @@ import { useApp } from '../state/useApp';
 import { ColorWheel } from '../components/ColorWheel';
 import {
   Check,
+  ChevronDown,
+  Lock,
+  Unlock,
   Ellipse,
   Eye,
   EyeOff,
   Folder,
   Lasso,
   Move,
+  Plus,
   Pencil,
   RectIcon,
   Wand,
@@ -22,10 +27,12 @@ export function Sheet({
   title,
   children,
   onClose,
+  actions,
 }: {
   title: string;
   children: ReactNode;
   onClose?: () => void;
+  actions?: ReactNode;
 }) {
   const setSheet = useApp((s) => s.setSheet);
   const close = () => {
@@ -37,7 +44,10 @@ export function Sheet({
       <div className="scrim" onClick={close} />
       <section className="sheet" role="dialog" aria-label={title}>
         <div className="grip" />
-        <h3>{title}</h3>
+        <div className="sheet-head">
+          <h3>{title}</h3>
+          {actions && <div className="sheet-actions">{actions}</div>}
+        </div>
         <div className="body">{children}</div>
       </section>
     </>
@@ -590,19 +600,12 @@ export function LayersSheet({
   onOpacity,
   onBlend,
   onAdd,
-  onDuplicate,
-  onDelete,
-  onMerge,
   onAddGroup,
   onToggleGroup,
   onAssignGroup,
   onRename,
-  onClearLayer,
-  onAlphaLock,
-  onToggleMask,
-  onEditMask,
-  onToggleClipping,
-  maskEditing,
+  onLock,
+  onLayerAction,
   width,
   height,
   bgColor,
@@ -617,30 +620,21 @@ export function LayersSheet({
   onOpacity: (id: string, value: number) => void;
   onBlend: (id: string, blend: BlendMode) => void;
   onAdd: () => void;
-  onDuplicate: () => void;
-  onDelete: () => void;
-  onMerge: () => void;
   onAddGroup: (parentId?: string) => void;
   onToggleGroup: (id: string) => void;
   onAssignGroup: (layerId: string, groupId: string | null) => void;
   onRename: (id: string, name: string) => void;
-  onClearLayer: () => void;
-  onAlphaLock: (id: string) => void;
-  onToggleMask: () => void;
-  onEditMask: () => void;
-  onToggleClipping: () => void;
-  maskEditing: boolean;
+  onLock: (id: string) => void;
+  onLayerAction: (action: string, id: string) => void;
   width: number;
   height: number;
   bgColor: string | null;
   onBgColor: (c: string | null) => void;
 }) {
   const active = layers.find((l) => l.id === activeId) ?? layers[layers.length - 1];
-  const activeIndex = layers.findIndex((l) => l.id === active?.id);
-  const isBottom = !active || activeIndex === layers.length - 1;
-  const canDelete = Boolean(active) && layers.length > 1;
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [draft, setDraft] = useState(active?.name ?? '');
+  const [menu, setMenu] = useState<{ id: string; left: number; top: number } | null>(null);
   const [drag, setDrag] = useState<{
     layerId: string;
     over: number;
@@ -652,48 +646,8 @@ export function LayersSheet({
 
   useEffect(() => {
     setRenamingId(null);
+    setMenu(null);
   }, [activeId]);
-
-  const runLayerAction = (action: string) => {
-    if (!active) return;
-    if (action !== 'rename') setRenamingId(null);
-    switch (action) {
-      case 'add':
-        onAdd();
-        break;
-      case 'duplicate':
-        onDuplicate();
-        break;
-      case 'merge':
-        if (!isBottom) onMerge();
-        break;
-      case 'add-group':
-        onAddGroup();
-        break;
-      case 'rename':
-        setDraft(active.name);
-        setRenamingId(active.id);
-        break;
-      case 'clear':
-        onClearLayer();
-        break;
-      case 'alpha-lock':
-        onAlphaLock(active.id);
-        break;
-      case 'mask':
-        onToggleMask();
-        break;
-      case 'edit-mask':
-        if (active.mask) onEditMask();
-        break;
-      case 'clipping':
-        if (!isBottom) onToggleClipping();
-        break;
-      case 'delete':
-        if (canDelete) onDelete();
-        break;
-    }
-  };
 
   const submitRename = () => {
     if (!renamingLayer) return;
@@ -759,8 +713,37 @@ export function LayersSheet({
     setDrag(null);
   };
 
+  const menuAction = (action: string, layer: Layer) => {
+    setMenu(null);
+    if (action === 'rename') {
+      setDraft(layer.name);
+      setRenamingId(layer.id);
+      return;
+    }
+    onLayerAction(action, layer.id);
+  };
+
   return (
-    <Sheet title="图层">
+    <Sheet
+      title="图层"
+      actions={
+        <>
+          <button className="icon-btn" aria-label="新建文件夹" onClick={() => onAddGroup()}>
+            <Folder size={20} />
+          </button>
+          <button
+            className={`icon-btn ${active?.locked ? 'on' : ''}`}
+            aria-label={active?.locked ? '解锁图层' : '锁定图层'}
+            onClick={() => active && onLock(active.id)}
+          >
+            {active?.locked ? <Lock size={19} /> : <Unlock size={19} />}
+          </button>
+          <button className="icon-btn" aria-label="新建图层" onClick={onAdd}>
+            <Plus size={20} />
+          </button>
+        </>
+      }
+    >
       {rows.map((row, i) => {
         if (row.kind === 'group') {
           const hover = drag?.over === i;
@@ -802,7 +785,7 @@ export function LayersSheet({
             ref={(el) => {
               rowRefs.current[i] = el;
             }}
-            className={`layer ${layer.id === active?.id ? 'sel' : ''} ${
+            className={`layer card-layer ${layer.id === active?.id ? 'sel' : ''} ${
               isDragging ? 'dragging' : ''
             }`}
             style={{ marginLeft: row.depth * 18 }}
@@ -833,7 +816,10 @@ export function LayersSheet({
             </button>
             <LayerThumb layer={layer} width={width} height={height} />
             <div className="lname">
-              {layer.name}
+              <div className="lname-top">
+                <span>{layer.name}</span>
+                {layer.locked && <span className="lock-dot">🔒</span>}
+              </div>
               <div className="lmeta">
                 {BLEND_LABEL[layer.blend] ?? layer.blend} · {Math.round(layer.opacity * 100)}%
               </div>
@@ -849,25 +835,29 @@ export function LayersSheet({
                   aria-label={`${layer.name} 不透明度`}
                 />
               )}
+              {layer.mask && <span className="mask-tag">蒙版</span>}
+              {layer.clipping && <span className="mask-tag">剪贴</span>}
             </div>
+            <button
+              className="layer-chev"
+              aria-label={`${layer.name} 操作`}
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelect(layer.id);
+                const r = e.currentTarget.getBoundingClientRect();
+                const width = 184;
+                const height = 360;
+                const left = Math.max(8, Math.min(window.innerWidth - width - 8, r.right - width));
+                const top =
+                  r.bottom + height + 8 < window.innerHeight ? r.bottom + 6 : Math.max(8, r.top - height - 6);
+                setMenu(menu?.id === layer.id ? null : { id: layer.id, left, top });
+              }}
+            >
+              <ChevronDown size={18} />
+            </button>
           </div>
         );
       })}
-
-      <div className="row" style={{ paddingTop: 4 }}>
-        <span>混合模式</span>
-        <select
-          value={active?.blend ?? 'normal'}
-          onChange={(e) => active && onBlend(active.id, e.target.value as BlendMode)}
-          aria-label="当前图层混合模式"
-        >
-          {Object.entries(BLEND_LABEL).map(([value, label]) => (
-            <option key={value} value={value}>
-              {label}
-            </option>
-          ))}
-        </select>
-      </div>
 
       {renamingLayer && (
         <div className="row layer-rename-row">
@@ -887,52 +877,21 @@ export function LayersSheet({
             aria-label="图层名称"
             autoFocus
           />
-          <button className="chipbtn on" onClick={submitRename}>
-            确认
-          </button>
-          <button className="chipbtn" onClick={() => setRenamingId(null)}>
-            取消
-          </button>
+          <button className="chipbtn on" onClick={submitRename}>确认</button>
+          <button className="chipbtn" onClick={() => setRenamingId(null)}>取消</button>
         </div>
       )}
 
-      <div className="row layer-action-row">
-        <span>图层操作</span>
+      <div className="row">
+        <span>混合模式</span>
         <select
-          className="layer-action-select"
-          value=""
-          disabled={!active}
-          onChange={(e) => runLayerAction(e.target.value)}
-          aria-label="图层操作"
+          value={active?.blend ?? 'normal'}
+          onChange={(e) => active && onBlend(active.id, e.target.value as BlendMode)}
+          aria-label="当前图层混合模式"
         >
-          <option value="" disabled>
-            选择操作
-          </option>
-          <optgroup label="图层结构">
-            <option value="add">新建图层</option>
-            <option value="duplicate">复制图层</option>
-            <option value="merge" disabled={isBottom}>
-              向下合并
-            </option>
-            <option value="add-group">新建文件夹</option>
-          </optgroup>
-          <optgroup label="当前图层">
-            <option value="rename">重命名</option>
-            <option value="clear">清空当前图层</option>
-            <option value="alpha-lock">{active?.alphaLock ? '关闭透明锁' : '开启透明锁'}</option>
-            <option value="mask">{active?.mask ? '删除蒙版' : '添加蒙版'}</option>
-            <option value="edit-mask" disabled={!active?.mask}>
-              {maskEditing && active?.mask ? '退出蒙版编辑' : '编辑蒙版'}
-            </option>
-            <option value="clipping" disabled={isBottom}>
-              {active?.clipping ? '取消剪贴蒙版' : '启用剪贴蒙版'}
-            </option>
-          </optgroup>
-          <optgroup label="危险操作">
-            <option value="delete" disabled={!canDelete}>
-              删除图层
-            </option>
-          </optgroup>
+          {Object.entries(BLEND_LABEL).map(([value, label]) => (
+            <option key={value} value={value}>{label}</option>
+          ))}
         </select>
       </div>
 
@@ -951,6 +910,47 @@ export function LayersSheet({
           </button>
         </div>
       </div>
+
+      {menu &&
+        (() => {
+          const layer = layers.find((l) => l.id === menu.id);
+          if (!layer) return null;
+          const bottom = layers[layers.length - 1]?.id === layer.id;
+          return createPortal(
+            <>
+              <div className="layer-menu-scrim" onPointerDown={() => setMenu(null)} />
+              <div
+                className="layer-menu"
+                style={{ left: menu.left, top: menu.top, maxHeight: 360, overflowY: 'auto' }}
+                role="menu"
+              >
+                <button onClick={() => menuAction('rename', layer)}>重命名</button>
+                <button onClick={() => menuAction('duplicate', layer)}>复制图层</button>
+                <button disabled={bottom} onClick={() => menuAction('merge', layer)}>向下合并</button>
+                <button onClick={() => menuAction('clear', layer)}>清空</button>
+                <button onClick={() => menuAction('alpha-lock', layer)}>
+                  {layer.alphaLock ? '关闭透明锁' : '开启透明锁'}
+                </button>
+                <button onClick={() => menuAction('lock', layer)}>
+                  {layer.locked ? '解锁图层' : '锁定图层'}
+                </button>
+                <button onClick={() => menuAction('mask', layer)}>
+                  {layer.mask ? '删除蒙版' : '添加蒙版'}
+                </button>
+                <button disabled={!layer.mask} onClick={() => menuAction('edit-mask', layer)}>
+                  编辑蒙版
+                </button>
+                <button disabled={bottom} onClick={() => menuAction('clipping', layer)}>
+                  {layer.clipping ? '取消剪贴蒙版' : '向下创建剪贴蒙版'}
+                </button>
+                <button className="danger" disabled={layers.length <= 1} onClick={() => menuAction('delete', layer)}>
+                  删除图层
+                </button>
+              </div>
+            </>,
+            document.body,
+          );
+        })()}
       <p className="muted" style={{ margin: '4px 0 0' }}>
         拖动图层手柄排序；拖到文件夹行可移入；点文件夹折叠/展开。
       </p>

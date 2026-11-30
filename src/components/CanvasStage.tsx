@@ -55,6 +55,9 @@ interface Props {
   dropSize: number;
   polyUndoToken: number;
   polyCloseToken: number;
+  transformCorners: { x: number; y: number }[] | null;
+  onTransformCorner: (index: number, x: number, y: number) => void;
+  onTransformMove: (dx: number, dy: number) => void;
   gestureUndo: boolean;
   gestureRedo: boolean;
   hand: boolean;
@@ -129,6 +132,9 @@ export function CanvasStage({
   dropSize,
   polyUndoToken,
   polyCloseToken,
+  transformCorners,
+  onTransformCorner,
+  onTransformMove,
   gestureUndo,
   gestureRedo,
   hand,
@@ -157,6 +163,7 @@ export function CanvasStage({
   const loupeRef = useRef<HTMLCanvasElement | null>(null);
   const [shape, setShape] = useState<{ start: { x: number; y: number }; cur: { x: number; y: number }; points: { x: number; y: number }[] } | null>(null);
   const moving = useRef<{ x: number; y: number } | null>(null);
+  const tfDrag = useRef<{ kind: 'corner' | 'move'; index: number; lastX: number; lastY: number } | null>(null);
   const gesture = useRef({
     max: 0,
     moved: false,
@@ -308,6 +315,33 @@ export function CanvasStage({
       ctx.restore();
     }
 
+    if (transformCorners && transformCorners.length === 4) {
+      ctx.save();
+      ctx.beginPath();
+      transformCorners.forEach((p, i) => {
+        const sx = pan.x + p.x * zoom;
+        const sy = pan.y + p.y * zoom;
+        if (i === 0) ctx.moveTo(sx, sy);
+        else ctx.lineTo(sx, sy);
+      });
+      ctx.closePath();
+      ctx.strokeStyle = '#9DFFEB';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      transformCorners.forEach((p) => {
+        const sx = pan.x + p.x * zoom;
+        const sy = pan.y + p.y * zoom;
+        ctx.beginPath();
+        ctx.arc(sx, sy, 7, 0, Math.PI * 2);
+        ctx.fillStyle = '#9DFFEB';
+        ctx.fill();
+        ctx.strokeStyle = '#08211c';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      });
+      ctx.restore();
+    }
+
     // 网格（只画可见范围）
     if ((zoom >= 8 || gridOn) && iw <= 200000 && ih <= 200000) {
       const step = gridOn ? Math.max(1, gridStep) : 1;
@@ -328,7 +362,7 @@ export function CanvasStage({
       }
       ctx.globalAlpha = 1;
     }
-  }, [source, width, height, zoom, pan, viewport, selection, selPath, selTool, selOffset, shape, ants, gridColor, gridOn, gridStep]);
+  }, [source, width, height, zoom, pan, viewport, selection, selPath, selTool, selOffset, shape, ants, gridColor, gridOn, gridStep, transformCorners]);
 
   useEffect(() => {
     draw();
@@ -500,6 +534,37 @@ export function CanvasStage({
     }
     if (pointers.current.size > 2) return;
 
+    if (transformCorners && transformCorners.length === 4) {
+      const r = wrapRef.current?.getBoundingClientRect();
+      if (r) {
+        const sx = e.clientX - r.left;
+        const sy = e.clientY - r.top;
+        let best = -1;
+        let bestD = 20;
+        transformCorners.forEach((p, i) => {
+          const hx = pan.x + p.x * zoom;
+          const hy = pan.y + p.y * zoom;
+          const d = Math.hypot(hx - sx, hy - sy);
+          if (d < bestD) {
+            bestD = d;
+            best = i;
+          }
+        });
+        if (best >= 0) {
+          tfDrag.current = { kind: 'corner', index: best, lastX: sx, lastY: sy };
+          return;
+        }
+        const px = (sx - pan.x) / zoom;
+        const py = (sy - pan.y) / zoom;
+        const xs = transformCorners.map((p) => p.x);
+        const ys = transformCorners.map((p) => p.y);
+        if (px >= Math.min(...xs) && px <= Math.max(...xs) && py >= Math.min(...ys) && py <= Math.max(...ys)) {
+          tfDrag.current = { kind: 'move', index: 0, lastX: sx, lastY: sy };
+          return;
+        }
+      }
+    }
+
     const { x, y } = toTexel(e.clientX, e.clientY);
     if (x < 0 || y < 0 || x >= width || y >= height) return;
 
@@ -583,6 +648,21 @@ export function CanvasStage({
 
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!pointers.current.has(e.pointerId)) return;
+    if (tfDrag.current) {
+      const d = tfDrag.current;
+      if (d.kind === 'corner') {
+        const t = toTexel(e.clientX, e.clientY);
+        onTransformCorner(d.index, t.x + 0.5, t.y + 0.5);
+      } else {
+        const dx = e.clientX - d.lastX;
+        const dy = e.clientY - d.lastY;
+        d.lastX = e.clientX;
+        d.lastY = e.clientY;
+        onTransformMove(dx / zoom, dy / zoom);
+      }
+      pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      return;
+    }
     if (hand && pointers.current.size === 1) {
       const g = gesture.current;
       onPan({ x: pan.x + (e.clientX - g.startX), y: pan.y + (e.clientY - g.startY) });
@@ -647,6 +727,7 @@ export function CanvasStage({
   };
 
   const endPointer = (e: ReactPointerEvent<HTMLDivElement>) => {
+    tfDrag.current = null;
     const g = gesture.current;
     pointers.current.delete(e.pointerId);
     if (pointers.current.size === 0) {

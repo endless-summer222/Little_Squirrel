@@ -154,6 +154,7 @@ export function LibraryScreen() {
   const [sortKey, setSortKey] = useState<SortKey>('date');
   const [sortAsc, setSortAsc] = useState(false);
   const [menuId, setMenuId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [renameId, setRenameId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
 
@@ -512,6 +513,35 @@ export function LibraryScreen() {
 
       {sheet === 'new' && <NewProjectSheet folderId={folderId} />}
       {sheet === 'newFolder' && <NewFolderSheet folderId={folderId} />}
+      {confirmDeleteId && (() => {
+        const target = projects.find((p) => p.id === confirmDeleteId);
+        if (!target) return null;
+        return (
+          <Sheet title="删除项目" onClose={() => setConfirmDeleteId(null)}>
+            <p className="muted" style={{ marginTop: 0 }}>
+              确定删除「{target.name}」吗？
+              {target.kind === 'folder' ? ' 文件夹内的所有工程也会一起删除。' : ''}
+              此操作不可撤销。
+            </p>
+            <div className="row" style={{ borderBottom: 0 }}>
+              <button className="chipbtn" onClick={() => setConfirmDeleteId(null)}>
+                取消
+              </button>
+              <button
+                className="chipbtn danger"
+                style={{ marginLeft: 'auto' }}
+                onClick={() => {
+                  deleteProject(confirmDeleteId);
+                  setConfirmDeleteId(null);
+                  showToast('已删除');
+                }}
+              >
+                删除
+              </button>
+            </div>
+          </Sheet>
+        );
+      })()}
       {sheet === 'settings' && <SettingsScreen onBack={() => setSheet(null)} />}
       {pp && (
         <PerfectPixelSheet
@@ -646,7 +676,7 @@ export function LibraryScreen() {
             <button
               className="menu-row danger"
               onClick={() => {
-                deleteProject(menuProject.id);
+                setConfirmDeleteId(menuProject.id);
                 setMenuId(null);
               }}
             >
