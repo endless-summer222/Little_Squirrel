@@ -99,21 +99,6 @@ docs/           # previews and release notes
 项目文档.md      # PRD, technical design, acceptance checklist (Chinese)
 ```
 
-## Known limitations
-
-- Expand/shrink UI only exposes 1 px; 4/8 px logic exists but the entry was removed when the dropdown was simplified
-- Normal selection rotates clockwise only; counter-clockwise is available for floating content only
-- Bucket has no “expand 0–2 px”, no secondary color/background-color eraser
-- Layer groups support nesting but no group opacity/blend mode
-- Feather is fixed at 2 px; fill/HSL still treat the selection as binary
-- Free transform is piecewise affine (triangles), not a smooth perspective mesh
-- Auto grid correction may fail on noisy images without a clear grid; columns/rows can be set manually
-- Blend modes use Canvas `globalCompositeOperation` for both preview and export; no pixel-level `blend.ts` W3C validation yet
-- Undo uses whole-layer snapshots with a 64 MB budget; no tiling/RLE yet
-- Measured ~42 FPS at 1024² continuous painting (≥30 target, below 60)
-- No app-store release planned; GitHub Releases and the website download page are handled by the release process / a separate project
-- English UI uses a runtime string table covering the main screens and toasts; a few dynamic strings may still appear in Chinese
-
 ## License
 
 MIT. See [LICENSE](LICENSE).

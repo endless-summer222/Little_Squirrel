@@ -166,7 +166,10 @@ export const useApp = create<AppState>((set, get) => ({
           set({ projects: initialProjects, ready: true });
         } else {
           const projects = rows
-            .map((p) => normalize(p))
+            .map((p) => {
+              const n = normalize(p);
+              return n.kind === 'folder' && n.folderId ? { ...n, folderId: null } : n;
+            })
             .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
           set({ projects, ready: true });
         }
@@ -235,7 +238,7 @@ export const useApp = create<AppState>((set, get) => ({
     }));
   },
 
-  createFolder: (name, folderId) => {
+  createFolder: (name, _folderId) => {
     const id = `f${Date.now().toString(36)}`;
     const folder: Project = {
       id,
@@ -244,7 +247,7 @@ export const useApp = create<AppState>((set, get) => ({
       width: 0,
       height: 0,
       updatedAt: new Date().toISOString().slice(0, 10),
-      folderId,
+      folderId: null,
     };
     persist(folder);
     set((s) => ({ projects: [folder, ...s.projects], sheet: null }));
@@ -252,7 +255,7 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   renameProject: (id, name) => {
-    const trimmed = name.trim();
+    const trimmed = name.trim().slice(0, 65);
     if (!trimmed) return;
     let updated: Project | undefined;
     set((s) => ({

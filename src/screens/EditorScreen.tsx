@@ -728,7 +728,8 @@ export function EditorScreen() {
   };
 
   const renameLayer = (id: string, name: string) => {
-    const next = layers.map((l) => (l.id === id ? { ...l, name } : l));
+    const clean = name.trim().slice(0, 65);
+    const next = layers.map((l) => (l.id === id ? { ...l, name: clean || l.name } : l));
     setLayers(next);
     rebuild(next);
   };
@@ -972,6 +973,8 @@ export function EditorScreen() {
     setSelection(sel);
     setSelPath(selectionPath(mask, width, height));
   };
+
+
 
   const handleSelectShape = (shape: SelectShape) => {
     if (floatingRef.current) confirmFloating();

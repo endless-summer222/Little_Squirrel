@@ -155,6 +155,7 @@ export function LibraryScreen() {
   const [sortAsc, setSortAsc] = useState(false);
   const [menuId, setMenuId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [exportPath, setExportPath] = useState<string | null>(null);
   const [renameId, setRenameId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
 
@@ -178,107 +179,151 @@ export function LibraryScreen() {
   const [dragPoint, setDragPoint] = useState({ x: 0, y: 0 });
   const [dropTarget, setDropTarget] = useState<{ type: 'folder' | 'project'; id: string } | null>(null);
   const suppressClick = useRef(false);
+  const suppressClickTimer = useRef(0);
   const openProject = useApp((s) => s.openProject);
   const dragTimer = useRef(0);
   const dragPos = useRef({ x: 0, y: 0 });
   const dragPointerId = useRef<number | null>(null);
+  const dragCleanup = useRef<(() => void) | null>(null);
 
   const startDrag = (id: string) => (e: React.PointerEvent<HTMLDivElement>) => {
     if ((e.target as HTMLElement).closest('.card-menu')) return;
     if (!e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
     if (dragPointerId.current !== null) return;
 
-    e.preventDefault();
     const pointerId = e.pointerId;
     const card = e.currentTarget;
-    card.setPointerCapture(pointerId);
+    const origin = { x: e.clientX, y: e.clientY };
+    let active = false;
+    let finished = false;
+    window.clearTimeout(suppressClickTimer.current);
+    suppressClick.current = false;
     dragPointerId.current = pointerId;
-    dragPos.current = { x: e.clientX, y: e.clientY };
-    window.clearTimeout(dragTimer.current);
-
-    const removePendingListeners = () => {
-      window.removeEventListener('pointerup', cancel);
-      window.removeEventListener('pointercancel', cancel);
-    };
-    const cancel = (event: PointerEvent) => {
-      if (event.pointerId !== pointerId) return;
-      window.clearTimeout(dragTimer.current);
-      dragTimer.current = 0;
+    dragPos.current = origin;
+    try {
+      card.setPointerCapture(pointerId);
+    } catch {
+      // Without capture, releasing outside the viewport could leave the gesture locked.
       dragPointerId.current = null;
-      removePendingListeners();
-    };
-    window.addEventListener('pointerup', cancel);
-    window.addEventListener('pointercancel', cancel);
-    dragTimer.current = window.setTimeout(() => {
-      dragTimer.current = 0;
-      removePendingListeners();
-      setDragId(id);
-      suppressClick.current = true;
-      setDragPoint(dragPos.current);
-      if (navigator.vibrate) navigator.vibrate(8);
-    }, 220);
-  };
-
-  useEffect(() => {
-    if (!dragId) return;
-    const pointerId = dragPointerId.current;
-    if (pointerId === null) return;
+      return;
+    }
 
     const targetAt = (x: number, y: number) =>
       document
         .elementFromPoint(x, y)
         ?.closest('[data-folder],[data-project]') as HTMLElement | null;
 
-    const move = (e: PointerEvent) => {
-      if (e.pointerId !== pointerId) return;
-      dragPos.current = { x: e.clientX, y: e.clientY };
-      setDragPoint({ x: e.clientX, y: e.clientY });
-      const el = targetAt(e.clientX, e.clientY);
+    const updateDropTarget = (x: number, y: number) => {
+      const el = targetAt(x, y);
       if (el?.dataset.folder) setDropTarget({ type: 'folder', id: el.dataset.folder });
-      else if (el?.dataset.project && el.dataset.project !== dragId) {
+      else if (el?.dataset.project && el.dataset.project !== id) {
         setDropTarget({ type: 'project', id: el.dataset.project });
       } else setDropTarget(null);
     };
-    const finish = (e: PointerEvent, commitDrop: boolean) => {
-      if (e.pointerId !== pointerId) return;
-      dragPos.current = { x: e.clientX, y: e.clientY };
-      if (commitDrop) {
-        const el = targetAt(e.clientX, e.clientY);
+
+    const cleanup = () => {
+      window.clearTimeout(dragTimer.current);
+      dragTimer.current = 0;
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', cancel);
+      window.removeEventListener('touchmove', preventTouchMove);
+      card.removeEventListener('lostpointercapture', lostCapture);
+      if (dragPointerId.current === pointerId) dragPointerId.current = null;
+      if (dragCleanup.current === cleanup) dragCleanup.current = null;
+      try {
+        if (card.hasPointerCapture(pointerId)) card.releasePointerCapture(pointerId);
+      } catch {
+        // the pointer may already have been released by the browser
+      }
+    };
+
+    const finish = (event: PointerEvent, commitDrop: boolean) => {
+      if (finished || event.pointerId !== pointerId) return;
+      finished = true;
+      const wasActive = active;
+      dragPos.current = { x: event.clientX, y: event.clientY };
+      if (wasActive && commitDrop) {
+        const el = targetAt(event.clientX, event.clientY);
         const folderId2 = el?.dataset.folder ?? null;
         const projectId2 = el?.dataset.project ?? null;
-        if (folderId2 && dragId !== folderId2) {
-          moveProjectToFolder(dragId, folderId2);
+        const dragged = projects.find((p) => p.id === id);
+        if (folderId2 && id !== folderId2 && dragged?.kind === 'file') {
+          moveProjectToFolder(id, folderId2);
           setSortKey('custom');
-        } else if (projectId2 && projectId2 !== dragId) {
+        } else if (projectId2 && projectId2 !== id) {
           const ids = projects
-            .filter((p) => p.folderId === folderId)
+            .filter((p) => p.folderId === (dragged?.kind === 'folder' ? null : folderId))
             .map((p) => p.id)
-            .filter((id) => id !== dragId);
+            .filter((projectId) => projectId !== id);
           const idx = ids.indexOf(projectId2);
-          ids.splice(idx < 0 ? ids.length : idx, 0, dragId);
+          ids.splice(idx < 0 ? ids.length : idx, 0, id);
           reorderProjects(ids);
           setSortKey('custom');
         }
       }
-      dragPointerId.current = null;
-      setDragId(null);
-      setDropTarget(null);
-      window.setTimeout(() => {
-        suppressClick.current = false;
-      }, 260);
+      cleanup();
+      if (wasActive) {
+        setDragId(null);
+        setDropTarget(null);
+        suppressClick.current = true;
+        window.clearTimeout(suppressClickTimer.current);
+        suppressClickTimer.current = window.setTimeout(() => {
+          suppressClick.current = false;
+        }, 260);
+      }
     };
-    const up = (e: PointerEvent) => finish(e, true);
-    const cancel = (e: PointerEvent) => finish(e, false);
 
-    window.addEventListener('pointermove', move);
+    const move = (event: PointerEvent) => {
+      if (finished || event.pointerId !== pointerId) return;
+      dragPos.current = { x: event.clientX, y: event.clientY };
+      if (!active) {
+        const dx = event.clientX - origin.x;
+        const dy = event.clientY - origin.y;
+        const mouseMoved = event.pointerType === 'mouse' && Math.hypot(dx, dy) >= 8;
+        const verticalScroll =
+          event.pointerType !== 'mouse' && Math.abs(dy) >= 8 && Math.abs(dy) > Math.abs(dx);
+        if (mouseMoved || verticalScroll) finish(event, false);
+        return;
+      }
+      if (event.cancelable) event.preventDefault();
+      setDragPoint({ x: event.clientX, y: event.clientY });
+      updateDropTarget(event.clientX, event.clientY);
+    };
+    const up = (event: PointerEvent) => finish(event, true);
+    const cancel = (event: PointerEvent) => finish(event, false);
+    const lostCapture = (event: PointerEvent) => finish(event, false);
+    const preventTouchMove = (event: TouchEvent) => {
+      // touch-action is fixed when a touch gesture starts, so explicitly block
+      // native scrolling only after long-press has turned it into a drag.
+      if (active && event.cancelable) event.preventDefault();
+    };
+
+    dragCleanup.current = cleanup;
+    window.addEventListener('pointermove', move, { passive: false });
     window.addEventListener('pointerup', up);
     window.addEventListener('pointercancel', cancel);
-    return () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      window.removeEventListener('pointercancel', cancel);
-    };
-  }, [dragId, projects, folderId]);
+    window.addEventListener('touchmove', preventTouchMove, { passive: false });
+    card.addEventListener('lostpointercapture', lostCapture);
+    dragTimer.current = window.setTimeout(() => {
+      if (finished || dragPointerId.current !== pointerId) return;
+      active = true;
+      dragTimer.current = 0;
+      setDragId(id);
+      suppressClick.current = true;
+      setDragPoint(dragPos.current);
+      updateDropTarget(dragPos.current.x, dragPos.current.y);
+      if (navigator.vibrate) navigator.vibrate(8);
+    }, 220);
+  };
+
+  useEffect(
+    () => () => {
+      window.clearTimeout(suppressClickTimer.current);
+      dragCleanup.current?.();
+    },
+    [],
+  );
 
   const list = useMemo(() => {
     const kw = query.trim().toLowerCase();
@@ -305,6 +350,8 @@ export function LibraryScreen() {
     }
     return createDemoTexture(Math.max(dragProject.width, dragProject.height), dragProject.id);
   }, [dragProject]);
+
+
 
   const onPickFile = async (file: File | undefined) => {
     if (!file) return;
@@ -361,7 +408,7 @@ export function LibraryScreen() {
   };
 
   return (
-    <div className="lib">
+    <div className={`lib ${dragId ? 'dragging' : ''}`}>
       <header className="lib-top">
         {folder ? (
           <>
@@ -512,7 +559,7 @@ export function LibraryScreen() {
       />
 
       {sheet === 'new' && <NewProjectSheet folderId={folderId} />}
-      {sheet === 'newFolder' && <NewFolderSheet folderId={folderId} />}
+      {sheet === 'newFolder' && <NewFolderSheet folderId={null} />}
       {confirmDeleteId && (() => {
         const target = projects.find((p) => p.id === confirmDeleteId);
         if (!target) return null;
@@ -612,9 +659,11 @@ export function LibraryScreen() {
             <button className="menu-row" onClick={() => setSheet('new')}>
               新建文件
             </button>
-            <button className="menu-row" onClick={() => setSheet('newFolder')}>
-              新建文件夹
-            </button>
+            {!folderId && (
+              <button className="menu-row" onClick={() => setSheet('newFolder')}>
+                新建文件夹
+              </button>
+            )}
           </div>
         </Sheet>
       )}
@@ -666,6 +715,7 @@ export function LibraryScreen() {
                   className="menu-row"
                   onClick={async () => {
                     const path = await saveProjectFile(menuProject);
+                    setExportPath(path);
                     showToast(`已导出工程：${path}`);
                   }}
                 >
@@ -686,6 +736,30 @@ export function LibraryScreen() {
         </Sheet>
       )}
 
+      {exportPath && (
+        <Sheet title="工程已导出" onClose={() => setExportPath(null)}>
+          <p className="muted" style={{ marginTop: 0 }}>文件位置</p>
+          <p style={{ wordBreak: 'break-all', fontSize: 13 }}>{exportPath}</p>
+          <div className="row" style={{ borderBottom: 0 }}>
+            <button
+              className="chipbtn"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(exportPath);
+                  showToast('路径已复制');
+                } catch {
+                  showToast('复制失败');
+                }
+              }}
+            >
+              复制路径
+            </button>
+            <button className="primary" style={{ marginLeft: 'auto' }} onClick={() => setExportPath(null)}>
+              知道了
+            </button>
+          </div>
+        </Sheet>
+      )}
       {renameId && (
         <RenameSheet
           id={renameId}

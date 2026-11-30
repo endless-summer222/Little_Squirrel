@@ -129,6 +129,7 @@ export function NewProjectSheet({ folderId }: { folderId: string | null }) {
       <div className="row" style={{ borderBottom: 0 }}>
         <input
           className="text-input"
+          maxLength={65}
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="名称（可选）"
@@ -161,6 +162,7 @@ export function NewFolderSheet({ folderId }: { folderId: string | null }) {
       <div className="row" style={{ borderBottom: 0 }}>
         <input
           className="text-input"
+          maxLength={65}
           autoFocus
           value={name}
           onChange={(e) => setName(e.target.value)}
@@ -198,6 +200,7 @@ export function RenameSheet({
       <div className="row" style={{ borderBottom: 0 }}>
         <input
           className="text-input"
+          maxLength={65}
           autoFocus
           value={name}
           onChange={(e) => setName(e.target.value)}
@@ -863,6 +866,7 @@ export function LayersSheet({
         <div className="row layer-rename-row">
           <input
             className="name-input"
+            maxLength={65}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {

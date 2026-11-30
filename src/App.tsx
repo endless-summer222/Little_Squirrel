@@ -53,6 +53,21 @@ export function App() {
     void hydrate();
   }, [hydrate]);
 
+  useEffect(() => {
+    const tag = { dshRoot: true };
+    if (!history.state?.dshRoot) history.pushState(tag, '');
+    const onPop = () => {
+      const st = useApp.getState();
+      if (st.screen === 'editor' || st.sheet) {
+        if (st.screen === 'editor') st.closeProject();
+        else st.setSheet(null);
+        history.pushState(tag, '');
+      }
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
   return (
     <div className="app-shell">
       {!ready ? (
