@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-9DFFEB.svg)](LICENSE)
 ![Language](https://img.shields.io/github/languages/top/endless-summer222/PixelUV)
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84)
-![Version](https://img.shields.io/badge/Version-0.11--preview-9DFFEB)
+![Version](https://img.shields.io/badge/Version-0.11-9DFFEB)
 
 **中文** | [English](README.en.md)
 
@@ -11,20 +11,20 @@
 
 手机端像素绘制工具。在手机上画 1×1 ~ 1024×1024 的像素画/贴图：多图层与混合模式、选区、调色环、油漆桶、明度/饱和度笔刷、参考底图、网格，导出 PNG 或 `.uvproj` 工程。
 
-**发行版本：`0.11-preview`（versionCode 11，Android）**
+**发行版本：`0.11`（versionCode 11，Android）**
 
 ## 发行版本
 
 | 版本 | 日期 | 类型 | versionCode | 产物 | 说明 |
 |---|---|---|---|---|---|
-| **0.11-preview** | 2026-11-29 | 预览版（已签名） | 11 | `apk/LittleSquirrel-0.11-preview.apk` | 图层蒙版/剪贴蒙版、自动网格校正、创建副本、羽化/多边形/组嵌套、整卡拖动 |
+| **0.11** | 2026-12-04 | 正式版（已签名） | 11 | `apk/LittleSquirrel-0.11.apk` | 图层蒙版/剪贴蒙版、自动网格校正、创建副本、羽化/多边形/组嵌套、整卡拖动 |
 | 0.10 | 2026-11-27 | 内部构建（未发布） | 10 | 已归档 | 首个 0.10 候选 |
 | 0.10_preview | 2026-11-26 | 预览 | 10 | 未发布 | 首个对外预览 |
 | 0.9 | 2026-11-26 | 内部构建 | — | 未发布 | 选区、手势、导出路径、网格外观 |
 | 0.8 | 2026-11-26 | 内部构建 | — | 未发布 | 多图层文档与合成、图层文件夹、参考底图 |
 | 0.7 | 2026-11-26 | 内部构建 | — | 未发布 | 深色 UI、自定义画布、色板、图层拖动 |
 
-> 当前发行版：**0.11-preview**。安装包固定放在 `apk/LittleSquirrel-0.11-preview.apk`，包名 `com.icanfly.pixeluv`，release 签名。
+> 当前发行版：**0.11**。安装包固定放在 `apk/LittleSquirrel-0.11.apk`，包名 `com.icanfly.pixeluv`，release 签名。
 
 
 第三方许可：[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
@@ -58,10 +58,10 @@
 
 ## 安装 APK
 
-`apk/LittleSquirrel-0.11-preview.apk` 传到手机安装，或连接设备：
+`apk/LittleSquirrel-0.11.apk` 传到手机安装，或连接设备：
 
 ```powershell
-& "C:\development\android-sdk\platform-tools\adb.exe" install -r apk\LittleSquirrel-0.11-preview.apk
+& "C:\development\android-sdk\platform-tools\adb.exe" install -r apk\LittleSquirrel-0.11.apk
 ```
 
 包名 `com.icanfly.pixeluv`，中文系统桌面显示「小松鼠」，其他语言显示「Little Squirrel」。

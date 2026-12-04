@@ -979,17 +979,6 @@ export function EffectsSheet({
           onChange={(e) => setAmount(Number(e.target.value))}
         />
       </div>
-      <div className="row">
-        <span>平铺预览 2×2</span>
-        <span className="muted">M3</span>
-      </div>
-      <div className="row">
-        <span className="muted">单色 / 彩色</span>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <button className="chipbtn">单色</button>
-          <button className="chipbtn">彩色</button>
-        </div>
-      </div>
       <button
         className="primary"
         style={{ width: '100%', marginTop: 12 }}
@@ -1086,7 +1075,7 @@ export function ExportSheet({
         </button>
       </div>
       <p className="muted" style={{ margin: '10px 0 0' }}>
-        {lastPath ? `最近导出：${lastPath}` : '导出到 Documents/PixelUV/（Android），文件名与工程同名。'}
+        {lastPath ? `最近导出：${lastPath}` : '导出到 Documents/LittleSquirrel/（Android），文件名与工程同名。'}
       </p>
     </Sheet>
   );

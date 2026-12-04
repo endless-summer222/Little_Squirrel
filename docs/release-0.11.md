@@ -1,9 +1,8 @@
-# Little Squirrel 0.11-preview 发布说明
+# Little Squirrel 0.11 发布说明
 
-- 版本号：0.11-preview（versionCode 11）
-- 日期：2026-11-27
-- 包：`apk/LittleSquirrel-0.11-preview.apk`（release 签名，3.18 MB）
-- 调试包：`apk/PixelUV-debug.apk`（同版本，debug 签名）
+- 版本号：0.11（versionCode 11）
+- 日期：2026-12-04
+- 包：`apk/LittleSquirrel-0.11.apk`（release 签名，3.19 MB）
 - 包名：`com.icanfly.pixeluv`
 
 ## 本次交付
@@ -58,6 +57,10 @@
 - 图层面板新增背景颜色，作为最底层背景参与显示/导出/缩略图
 - 选区新增自由变换：拖四角做缩放/旋转/扭曲，仅作用于选区内容
 - 方形/椭圆选区修正右/下少一像素：以抬手位置为准，预览与最终尺寸一致
+- 修复修改画布/图像尺寸时图层蒙版未随之重采样导致的崩溃；蒙版离屏画布随尺寸重建；尺寸变更后清空撤销历史（旧快照按旧尺寸存，回放会崩）
+- 修正导出提示里的目录文案（`Documents/PixelUV/` → `Documents/LittleSquirrel/`）
+- 移除效果面板的占位残留（平铺预览 2×2、重复且无功能的单色/彩色按钮）
+- 版本号统一为 0.11（设置页此前显示已不存在的 0.10_preview）；APK 更名为 `LittleSquirrel-0.11.apk`，内容与校验值不变
 
 ## 已知问题
 
@@ -74,8 +77,8 @@
 
 ## 发布产物
 
-- APK：`apk/LittleSquirrel-0.11-preview.apk`
-- 校验文件：`apk/LittleSquirrel-0.11-preview.apk.sha256`
+- APK：`apk/LittleSquirrel-0.11.apk`
+- 校验文件：`apk/LittleSquirrel-0.11.apk.sha256`
 - SHA-256：`6220ea49a5d119f61c29072f30353f8981af9852c7085c4836c7c7c5946ba1a3`
 - GitHub Releases 直接上传 APK 与 .sha256；官网页面属独立项目，只引用这些文件
 

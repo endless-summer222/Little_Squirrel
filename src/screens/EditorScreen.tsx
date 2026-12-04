@@ -534,6 +534,8 @@ export function EditorScreen() {
     composite.width = width;
     composite.height = height;
     layerCanvases.current.clear();
+    // 蒙版画布同样要重建：旧尺寸的缓存会让 putImageData 截断新蒙版，或留下过期像素
+    maskCanvases.current.clear();
     rebuild(layersRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [width, height]);
@@ -768,43 +770,71 @@ export function EditorScreen() {
     rebuild(next);
   };
 
+  /**
+   * 按「改画布尺寸 / 改图像尺寸」两种模式重采样一块 RGBA 缓冲。
+   * fill 是画布模式下新增区域的填充值：像素层留透明，蒙版留全显（与新建蒙版时一致）。
+   */
+  const resampleBuffer = (
+    src: Uint8ClampedArray,
+    nw: number,
+    nh: number,
+    mode: 'canvas' | 'image',
+    anchor: string,
+    fill: [number, number, number, number],
+  ): Uint8ClampedArray => {
+    const buf = new Uint8ClampedArray(nw * nh * 4);
+    if (mode === 'canvas') {
+      const ax = anchor.includes('c') ? Math.round((width - nw) / 2) : anchor.includes('r') ? width - nw : 0;
+      const ay = anchor.includes('m') ? Math.round((height - nh) / 2) : anchor.includes('b') ? height - nh : 0;
+      for (let y = 0; y < nh; y += 1) {
+        for (let x = 0; x < nw; x += 1) {
+          const sx = x + ax;
+          const sy = y + ay;
+          const di = (y * nw + x) * 4;
+          if (sx < 0 || sy < 0 || sx >= width || sy >= height) {
+            buf[di] = fill[0];
+            buf[di + 1] = fill[1];
+            buf[di + 2] = fill[2];
+            buf[di + 3] = fill[3];
+            continue;
+          }
+          const si = (sy * width + sx) * 4;
+          buf[di] = src[si];
+          buf[di + 1] = src[si + 1];
+          buf[di + 2] = src[si + 2];
+          buf[di + 3] = src[si + 3];
+        }
+      }
+      return buf;
+    }
+    for (let y = 0; y < nh; y += 1) {
+      const sy = Math.min(height - 1, Math.floor((y * height) / nh));
+      for (let x = 0; x < nw; x += 1) {
+        const sx = Math.min(width - 1, Math.floor((x * width) / nw));
+        const si = (sy * width + sx) * 4;
+        const di = (y * nw + x) * 4;
+        buf[di] = src[si];
+        buf[di + 1] = src[si + 1];
+        buf[di + 2] = src[si + 2];
+        buf[di + 3] = src[si + 3];
+      }
+    }
+    return buf;
+  };
+
   const applyResize = (nw: number, nh: number, mode: 'canvas' | 'image', anchor: string) => {
     // 先把变换收掉，否则 resize 会基于「已摘掉选区内容」的图层重算
     if (transformRef.current) cancelTransform();
-    const next = layers.map((l) => {
-      const buf = new Uint8ClampedArray(nw * nh * 4);
-      if (mode === 'canvas') {
-        const ax = anchor.includes('c') ? Math.round((width - nw) / 2) : anchor.includes('r') ? width - nw : 0;
-        const ay = anchor.includes('m') ? Math.round((height - nh) / 2) : anchor.includes('b') ? height - nh : 0;
-        for (let y = 0; y < nh; y += 1) {
-          for (let x = 0; x < nw; x += 1) {
-            const sx = x + ax;
-            const sy = y + ay;
-            if (sx < 0 || sy < 0 || sx >= width || sy >= height) continue;
-            const si = (sy * width + sx) * 4;
-            const di = (y * nw + x) * 4;
-            buf[di] = l.pixels[si];
-            buf[di + 1] = l.pixels[si + 1];
-            buf[di + 2] = l.pixels[si + 2];
-            buf[di + 3] = l.pixels[si + 3];
-          }
-        }
-      } else {
-        for (let y = 0; y < nh; y += 1) {
-          const sy = Math.min(height - 1, Math.floor((y * height) / nh));
-          for (let x = 0; x < nw; x += 1) {
-            const sx = Math.min(width - 1, Math.floor((x * width) / nw));
-            const si = (sy * width + sx) * 4;
-            const di = (y * nw + x) * 4;
-            buf[di] = l.pixels[si];
-            buf[di + 1] = l.pixels[si + 1];
-            buf[di + 2] = l.pixels[si + 2];
-            buf[di + 3] = l.pixels[si + 3];
-          }
-        }
-      }
-      return { ...l, pixels: buf };
-    });
+    const next = layers.map((l) => ({
+      ...l,
+      pixels: resampleBuffer(l.pixels, nw, nh, mode, anchor, [0, 0, 0, 0]),
+      // 蒙版必须跟着一起重采样：尺寸对不上时 new ImageData 会抛 IndexSizeError 直接崩掉
+      mask: l.mask ? resampleBuffer(l.mask, nw, nh, mode, anchor, [255, 255, 255, 255]) : undefined,
+    }));
+    // 历史快照按画布尺寸存，尺寸变了就回放不了；留着只会在下次撤销时崩
+    undoRef.current = [];
+    redoRef.current = [];
+    syncHist();
     setLayers(next);
     layersRef.current = next;
     setSelection(null);

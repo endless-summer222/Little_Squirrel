@@ -3,7 +3,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-9DFFEB.svg)](LICENSE)
 ![Language](https://img.shields.io/github/languages/top/endless-summer222/PixelUV)
 ![Platform](https://img.shields.io/badge/Platform-Android-3DDC84)
-![Version](https://img.shields.io/badge/Version-0.11--preview-9DFFEB)
+![Version](https://img.shields.io/badge/Version-0.11-9DFFEB)
 
 [中文](README.md) | **English**
 
@@ -11,20 +11,20 @@
 
 A mobile pixel drawing tool. Draw 1×1 – 1024×1024 pixel art and textures on your phone: multi-layer editing with blend modes, selections, color wheel, bucket, lightness/saturation brushes, reference overlay, grids, PNG export and `.uvproj` projects.
 
-**Release: `0.11-preview` (versionCode 11, Android)**
+**Release: `0.11` (versionCode 11, Android)**
 
 ## Releases
 
 | Version | Date | Type | versionCode | Artifact | Notes |
 |---|---|---|---|---|---|
-| **0.11-preview** | 2026-11-29 | Preview (signed) | 11 | `apk/LittleSquirrel-0.11-preview.apk` | Layer/clipping masks, auto grid correction, duplicate project, feather/polygon/nested groups, full-card drag |
+| **0.11** | 2026-12-04 | Release (signed) | 11 | `apk/LittleSquirrel-0.11.apk` | Layer/clipping masks, auto grid correction, duplicate project, feather/polygon/nested groups, full-card drag |
 | 0.10 | 2026-11-27 | Internal (unreleased) | 10 | Archived | First 0.10 candidate |
 | 0.10_preview | 2026-11-26 | Preview | 10 | Unreleased | First public preview |
 | 0.9 | 2026-11-26 | Internal | — | Unreleased | Selections, gestures, export path, grid look |
 | 0.8 | 2026-11-26 | Internal | — | Unreleased | Multi-layer document, layer folders, reference overlay |
 | 0.7 | 2026-11-26 | Internal | — | Unreleased | Dark UI, custom canvas, palette, layer reorder |
 
-> Current release: **0.11-preview**. The signed APK lives at `apk/LittleSquirrel-0.11-preview.apk`; package `com.icanfly.pixeluv`.
+> Current release: **0.11**. The signed APK lives at `apk/LittleSquirrel-0.11.apk`; package `com.icanfly.pixeluv`.
 
 Third-party notices: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)
 
@@ -56,10 +56,10 @@ Release notes and checklist: [docs/release-0.11.md](docs/release-0.11.md)
 
 ## Install
 
-Copy `apk/LittleSquirrel-0.11-preview.apk` to your phone, or install over ADB:
+Copy `apk/LittleSquirrel-0.11.apk` to your phone, or install over ADB:
 
 ```powershell
-& "C:\development\android-sdk\platform-tools\adb.exe" install -r apk\LittleSquirrel-0.11-preview.apk
+& "C:\development\android-sdk\platform-tools\adb.exe" install -r apk\LittleSquirrel-0.11.apk
 ```
 
 Package `com.icanfly.pixeluv`. Chinese locale shows 「小松鼠」, other locales show “Little Squirrel”.

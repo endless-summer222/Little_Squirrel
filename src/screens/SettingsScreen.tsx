@@ -90,7 +90,7 @@ export function SettingsScreen({ onBack }: { onBack: () => void }) {
             </div>
             <div className="settings-row">
               <span>版本</span>
-              <span className="muted">0.10_preview</span>
+              <span className="muted">0.11</span>
             </div>
           </div>
         </section>
