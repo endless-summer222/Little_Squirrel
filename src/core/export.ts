@@ -1,4 +1,3 @@
-import { createDemoTexture } from './pixels';
 import { compositeLayers, ensureLayers } from './layers';
 import type { Project } from './types';
 
@@ -67,7 +66,7 @@ async function renderBlob(project: Project, scale: number): Promise<{ blob: Blob
   const pixels =
     project.layers && project.layers.length > 0
       ? compositeLayers(ensureLayers(project), width, height, project.bgColor)
-      : createDemoTexture(Math.max(width, height), project.id);
+      : new Uint8ClampedArray(width * height * 4);
 
   let blob = await encodeInWorker(pixels, width, height, scale);
 

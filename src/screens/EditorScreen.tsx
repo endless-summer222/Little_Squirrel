@@ -46,6 +46,7 @@ import {
   createLayer,
   ensureLayers,
   fullRect,
+  unionRect,
   type Rect,
 } from '../core/layers';
 import type { BlendMode, Layer, LayerGroup, Overlay as OverlayData } from '../core/types';
@@ -75,7 +76,7 @@ import {
   OverlaySheet,
 } from './Sheets';
 import { saveProjectPng } from '../core/export';
-import { warpContent, type Pt } from '../core/transform';
+import { snapCorners, warpContent, type Pt } from '../core/transform';
 import { loadSettings, saveSettings } from '../core/settings';
 
 const DEFAULT_SWATCHES = ['#1F2937', '#111827', '#0B1220', '#0F172A', '#4B5563', '#94A3B8'];
@@ -159,6 +160,18 @@ interface Floating {
   oy: number;
 }
 
+interface TransformData {
+  pixels: Uint8ClampedArray;
+  w: number;
+  h: number;
+  bx: number;
+  by: number;
+  mode: 'free' | 'distort' | 'warp';
+  bend: number;
+  /** 相对 (bx, by) 的角点，始终吸附在整像素边界上 */
+  corners: [Pt, Pt, Pt, Pt];
+}
+
 function cloneLayers(layers: Layer[]): Layer[] {
   return layers.map((l) => ({
     ...l,
@@ -213,16 +226,14 @@ export function EditorScreen() {
   const [dropSize, setDropSize] = useState(1);
   const [polyUndoToken, setPolyUndoToken] = useState(0);
   const [polyCloseToken, setPolyCloseToken] = useState(0);
-  const [transformData, setTransformData] = useState<{
-    pixels: Uint8ClampedArray;
-    w: number;
-    h: number;
-    bx: number;
-    by: number;
-    mode: 'free' | 'distort' | 'warp';
-    bend: number;
-    corners: [Pt, Pt, Pt, Pt];
-  } | null>(null);
+  const [transformData, setTransformData] = useState<TransformData | null>(null);
+  // 变换期间的状态：实时预览画布、上次预览范围、打开时的原始像素/掩码、平移小数余量。
+  // transformRef 只由事件处理函数写入，连续拖动时不会读到上一帧的 state。
+  const transformRef = useRef<TransformData | null>(null);
+  const transformCanvas = useRef<HTMLCanvasElement | null>(null);
+  const transformRect = useRef<Rect | null>(null);
+  const transformOriginal = useRef<{ pixels: Uint8ClampedArray; mask: Uint8Array } | null>(null);
+  const transformMoveAcc = useRef({ x: 0, y: 0 });
   const [bucketAll, setBucketAll] = useState(false);
   const handTimer = useRef(0);
   const [brush, setBrush] = useState(1);
@@ -488,10 +499,26 @@ export function EditorScreen() {
         }
       }
     }
+    // 选区变换的实时预览：拖动过程中就按当前角点重采样并画到合成结果上
+    const tp = transformRect.current;
+    const tc = transformCanvas.current;
+    if (tp && tc) {
+      const ix = Math.max(rect.x, tp.x);
+      const iy = Math.max(rect.y, tp.y);
+      const ix2 = Math.min(rect.x + rect.w, tp.x + tp.w);
+      const iy2 = Math.min(rect.y + rect.h, tp.y + tp.h);
+      if (ix2 > ix && iy2 > iy) {
+        ctx.globalAlpha = 1;
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.drawImage(tc, ix - tp.x, iy - tp.y, ix2 - ix, iy2 - iy, ix, iy, ix2 - ix, iy2 - iy);
+      }
+    }
     ctx.restore();
   };
 
   const rebuild = (list: Layer[]) => {
+    // 整层重绘意味着文档结构变了，先把进行中的变换收掉
+    if (transformRef.current) cancelTransform();
     for (const key of [...layerCanvases.current.keys()]) {
       if (!list.some((l) => l.id === key)) layerCanvases.current.delete(key);
     }
@@ -580,6 +607,7 @@ export function EditorScreen() {
   };
 
   const undo = () => {
+    if (transformRef.current) cancelTransform();
     if (floatingRef.current) {
       setFloating(null);
       floatingRef.current = null;
@@ -593,6 +621,7 @@ export function EditorScreen() {
   };
 
   const redo = () => {
+    if (transformRef.current) cancelTransform();
     if (floatingRef.current) {
       setFloating(null);
       floatingRef.current = null;
@@ -680,7 +709,10 @@ export function EditorScreen() {
   };
 
   useEffect(() => {
-    if (tool !== 'select' && floatingRef.current) confirmFloating();
+    if (tool !== 'select') {
+      if (transformRef.current) cancelTransform();
+      if (floatingRef.current) confirmFloating();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tool]);
 
@@ -714,6 +746,8 @@ export function EditorScreen() {
   }, [color, alpha]);
 
   const saveAndClose = () => {
+    // 变换未落定时不能把「已摘掉选区内容」的中间态写盘
+    if (transformRef.current) cancelTransform();
     if (project) updateProjectLayers(project.id, layers, active.id, groups);
     closeProject();
     showToast('已保存');
@@ -735,6 +769,8 @@ export function EditorScreen() {
   };
 
   const applyResize = (nw: number, nh: number, mode: 'canvas' | 'image', anchor: string) => {
+    // 先把变换收掉，否则 resize 会基于「已摘掉选区内容」的图层重算
+    if (transformRef.current) cancelTransform();
     const next = layers.map((l) => {
       const buf = new Uint8ClampedArray(nw * nh * 4);
       if (mode === 'canvas') {
@@ -930,6 +966,18 @@ export function EditorScreen() {
     }
   };
 
+  const deleteGroup = (id: string) => {
+    const group = groups.find((g) => g.id === id);
+    const parentId = group?.parentId ?? null;
+    const nextGroups = groups
+      .filter((g) => g.id !== id)
+      .map((g) => (g.parentId === id ? { ...g, parentId } : g));
+    const nextLayers = layers.map((l) => (l.groupId === id ? { ...l, groupId: parentId } : l));
+    setGroups(nextGroups);
+    setLayers(nextLayers);
+    if (project) updateProjectLayers(project.id, nextLayers, activeId, nextGroups);
+  };
+
   const addGroup = (parentId?: string) => {
     const g: LayerGroup = {
       id: `grp_${Date.now().toString(36)}`,
@@ -976,7 +1024,10 @@ export function EditorScreen() {
 
 
 
+
+
   const handleSelectShape = (shape: SelectShape) => {
+    if (transformRef.current) cancelTransform();
     if (floatingRef.current) confirmFloating();
     if (!active) return;
     let next: Uint8Array;
@@ -1352,50 +1403,151 @@ export function EditorScreen() {
   const featherSelection = (r: number) =>
     selection && setSelMask(featherMask(selection.mask, width, height, r));
 
+  /**
+   * 按当前角点重采样，并把结果写进预览画布。
+   * 返回「上一帧预览范围 ∪ 本帧预览范围」，调用方只需重绘这一块。
+   */
+  const paintTransformPreview = (data: TransformData): Rect => {
+    const result = warpContent(
+      data.pixels,
+      data.w,
+      data.h,
+      data.corners,
+      data.mode === 'warp' ? data.bend : 0,
+    );
+    let c = transformCanvas.current;
+    if (!c) {
+      c = document.createElement('canvas');
+      transformCanvas.current = c;
+    }
+    if (c.width !== result.width || c.height !== result.height) {
+      c.width = result.width;
+      c.height = result.height;
+    }
+    const cctx = c.getContext('2d');
+    if (cctx) {
+      cctx.putImageData(
+        new ImageData(new Uint8ClampedArray(result.pixels), result.width, result.height),
+        0,
+        0,
+      );
+    }
+    const prev = transformRect.current;
+    const next: Rect = {
+      x: data.bx + result.originX,
+      y: data.by + result.originY,
+      w: result.width,
+      h: result.height,
+    };
+    transformRect.current = next;
+    return prev ? unionRect(prev, next) : next;
+  };
+
+  /** 清掉变换状态；不动图层像素，由调用方决定重绘范围 */
+  const clearTransform = () => {
+    transformRef.current = null;
+    transformCanvas.current = null;
+    transformRect.current = null;
+    transformOriginal.current = null;
+    transformMoveAcc.current = { x: 0, y: 0 };
+    setTransformData(null);
+  };
+
+  /** 改模式/弯曲强度后同步刷新预览 */
+  const updateTransform = (patch: Partial<TransformData>) => {
+    const prev = transformRef.current;
+    if (!prev) return;
+    const next = { ...prev, ...patch };
+    transformRef.current = next;
+    setTransformData(next);
+    recomposite(paintTransformPreview(next), layers);
+    setVersion((v) => v + 1);
+  };
+
   const openTransform = () => {
-    if (!active || !selection) return;
+    if (!active || !selection || active.locked || maskEditing) return;
+    if (transformRef.current) return;
+    if (floatingRef.current) confirmFloating();
     const b = selection.bounds;
-    setTransformData({
-      pixels: extractMasked(b.x, b.y, b.w, b.h, selection.mask),
+    const pixels = extractMasked(b.x, b.y, b.w, b.h, selection.mask);
+    pushLayerSnap();
+    transformOriginal.current = {
+      pixels: cloneBuffer(active.pixels),
+      mask: selection.mask.slice(),
+    };
+    // 选区内容先从图层里摘出来，画布上只画实时预览，避免原图和预览叠成两层
+    clearMaskPixels(active.pixels, selection.mask);
+    transformMoveAcc.current = { x: 0, y: 0 };
+    const next: TransformData = {
+      pixels,
       w: b.w,
       h: b.h,
       bx: b.x,
       by: b.y,
       mode: 'free',
       bend: 0,
-      corners: [
+      // 初始四角就是选区包围盒，本身已是整像素
+      corners: snapCorners([
         { x: 0, y: 0 },
         { x: b.w, y: 0 },
         { x: b.w, y: b.h },
         { x: 0, y: b.h },
-      ],
-    });
+      ]),
+    };
+    transformRef.current = next;
+    setTransformData(next);
+    paintLayerCanvas(active);
+    paintTransformPreview(next);
+    recomposite(fullRect(width, height), layers);
+    setVersion((v) => v + 1);
+  };
+
+  const cancelTransform = () => {
+    if (!transformRef.current) return;
+    const orig = transformOriginal.current;
+    clearTransform();
+    if (active && orig) {
+      active.pixels.set(orig.pixels);
+      const sel = makeSelection(orig.mask.slice(), width, height);
+      setSelection(sel.bounds.w ? sel : null);
+      setSelPath(sel.bounds.w ? selectionPath(orig.mask, width, height) : null);
+      paintLayerCanvas(active);
+    }
+    recomposite(fullRect(width, height), layers);
+    setVersion((v) => v + 1);
   };
 
   const applyTransform = () => {
-    if (!active || !selection || !transformData) return;
-    pushLayerSnap();
+    const data = transformRef.current;
+    if (!active || !data) return;
     const result = warpContent(
-      transformData.pixels,
-      transformData.w,
-      transformData.h,
-      transformData.corners,
-      transformData.mode === 'warp' ? transformData.bend : 0,
+      data.pixels,
+      data.w,
+      data.h,
+      data.corners,
+      data.mode === 'warp' ? data.bend : 0,
     );
-    clearMaskPixels(active.pixels, selection.mask);
+    const ox = data.bx + result.originX;
+    const oy = data.by + result.originY;
     blitContent(active.pixels, {
-      x: transformData.bx + result.originX,
-      y: transformData.by + result.originY,
+      x: ox,
+      y: oy,
       w: result.width,
       h: result.height,
       pixels: result.pixels,
     });
-    const nx = Math.max(0, transformData.bx + result.originX);
-    const ny = Math.max(0, transformData.by + result.originY);
-    const nw = Math.max(1, result.width);
-    const nh = Math.max(1, result.height);
-    setSelMask(rectMask(width, height, { x: nx, y: ny, w: nw, h: nh }));
-    setTransformData(null);
+    // 落点选区按整像素矩形裁进画布，和图层像素严格对齐
+    const nx = Math.max(0, ox);
+    const ny = Math.max(0, oy);
+    const nw = Math.min(width, ox + result.width) - nx;
+    const nh = Math.min(height, oy + result.height) - ny;
+    clearTransform();
+    if (nw > 0 && nh > 0) {
+      setSelMask(rectMask(width, height, { x: nx, y: ny, w: nw, h: nh }));
+    } else {
+      setSelection(null);
+      setSelPath(null);
+    }
     paintLayerCanvas(active);
     recomposite(fullRect(width, height), layers);
     setVersion((v) => v + 1);
@@ -1798,50 +1950,66 @@ export function EditorScreen() {
                 : null
             }
             onTransformCorner={(index, x, y) => {
-              setTransformData((prev) => {
-                if (!prev) return prev;
-                const nx = x - prev.bx;
-                const ny = y - prev.by;
-                const corners = [...prev.corners] as [Pt, Pt, Pt, Pt];
-                if (prev.mode === 'free') {
-                  const anchor = corners[(index + 2) % 4];
-                  const aspect = prev.w / prev.h;
-                  const rawW = Math.abs(nx - anchor.x);
-                  const rawH = Math.abs(ny - anchor.y);
-                  const w = Math.max(rawW, rawH * aspect, 1);
-                  const h = w / aspect;
-                  const minX = Math.min(anchor.x, anchor.x + (nx < anchor.x ? -w : w));
-                  const minY = Math.min(anchor.y, anchor.y + (ny < anchor.y ? -h : h));
-                  corners[0] = { x: minX, y: minY };
-                  corners[1] = { x: minX + w, y: minY };
-                  corners[2] = { x: minX + w, y: minY + h };
-                  corners[3] = { x: minX, y: minY + h };
-                } else {
-                  corners[index] = { x: nx, y: ny };
-                }
-                return { ...prev, corners };
-              });
+              const prev = transformRef.current;
+              if (!prev) return;
+              // 指针位置先吸附到整像素边界，再参与尺寸计算
+              const nx = Math.round(x - prev.bx);
+              const ny = Math.round(y - prev.by);
+              const corners = [...prev.corners] as [Pt, Pt, Pt, Pt];
+              if (prev.mode === 'free') {
+                const anchor = corners[(index + 2) % 4];
+                const aspect = prev.h > 0 ? prev.w / prev.h : 1;
+                const rawW = Math.abs(nx - anchor.x);
+                const rawH = Math.abs(ny - anchor.y);
+                // 宽高都取整：锁定比例后底/右边缘才不会落在半像素上
+                const w = Math.max(1, Math.round(Math.max(rawW, rawH * aspect)));
+                const h = Math.max(1, Math.round(w / aspect));
+                const minX = Math.min(anchor.x, anchor.x + (nx < anchor.x ? -w : w));
+                const minY = Math.min(anchor.y, anchor.y + (ny < anchor.y ? -h : h));
+                corners[0] = { x: minX, y: minY };
+                corners[1] = { x: minX + w, y: minY };
+                corners[2] = { x: minX + w, y: minY + h };
+                corners[3] = { x: minX, y: minY + h };
+              } else {
+                corners[index] = { x: nx, y: ny };
+              }
+              const next = { ...prev, corners: snapCorners(corners) };
+              transformRef.current = next;
+              setTransformData(next);
+              recomposite(paintTransformPreview(next), layers);
+              setVersion((v) => v + 1);
             }}
             onTransformMove={(dx, dy) => {
-              setTransformData((prev) =>
-                prev
-                  ? {
-                      ...prev,
-                      corners: prev.corners.map((c) => ({ x: c.x + dx, y: c.y + dy })) as [
-                        Pt,
-                        Pt,
-                        Pt,
-                        Pt,
-                      ],
-                    }
-                  : prev,
-              );
+              const prev = transformRef.current;
+              if (!prev) return;
+              // 累积小数位移，只在跨过整像素时才移动：既不漂移也不抖
+              const acc = transformMoveAcc.current;
+              acc.x += dx;
+              acc.y += dy;
+              const ix = Math.round(acc.x);
+              const iy = Math.round(acc.y);
+              if (ix === 0 && iy === 0) return;
+              acc.x -= ix;
+              acc.y -= iy;
+              const next = {
+                ...prev,
+                corners: prev.corners.map((c) => ({ x: c.x + ix, y: c.y + iy })) as [
+                  Pt,
+                  Pt,
+                  Pt,
+                  Pt,
+                ],
+              };
+              transformRef.current = next;
+              setTransformData(next);
+              recomposite(paintTransformPreview(next), layers);
+              setVersion((v) => v + 1);
             }}
             gestureUndo={loadSettings().gestureUndo}
             gestureRedo={loadSettings().gestureRedo}
             hand={hand}
-            selection={selection}
-            selPath={selPath}
+            selection={transformData ? null : selection}
+            selPath={transformData ? null : selPath}
             selTool={selTool}
             selOffset={selOffset}
             bucketTolerance={Math.round(threshold * 2.55)}
@@ -1892,7 +2060,7 @@ export function EditorScreen() {
         </div>
       </div>
 
-      {tool === 'select' ? (
+      {tool === 'select' && !transformData ? (
         <div className="sel-bar">
           <div className="mode-wrap">
             <button ref={toolBtnRef} className="sel-mode" onClick={() => setToolMenu((v) => !v)} aria-label="选区工具">
@@ -2208,7 +2376,7 @@ export function EditorScreen() {
               <button
                 key={m}
                 className={`chipbtn ${transformData.mode === m ? 'on' : ''}`}
-                onClick={() => setTransformData({ ...transformData, mode: m })}
+                onClick={() => updateTransform({ mode: m })}
               >
                 {{ free: '自由', distort: '扭曲', warp: '变形' }[m]}
               </button>
@@ -2221,12 +2389,12 @@ export function EditorScreen() {
                   min={-20}
                   max={20}
                   value={transformData.bend}
-                  onChange={(e) => setTransformData({ ...transformData, bend: Number(e.target.value) })}
+                  onChange={(e) => updateTransform({ bend: Number(e.target.value) })}
                 />
                 <span className="val">{transformData.bend}</span>
               </>
             )}
-            <button className="chipbtn" onClick={() => setTransformData(null)}>取消</button>
+            <button className="chipbtn" onClick={cancelTransform}>取消</button>
             <button className="primary" style={{ marginLeft: 'auto' }} onClick={applyTransform}>应用</button>
           </div>
         </div>
@@ -2327,6 +2495,7 @@ export function EditorScreen() {
           onBlend={setBlend}
           onAdd={addLayer}
           onAddGroup={addGroup}
+          onDeleteGroup={deleteGroup}
           onToggleGroup={toggleGroup}
           onAssignGroup={assignGroup}
           onRename={renameLayer}

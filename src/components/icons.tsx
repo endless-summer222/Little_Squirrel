@@ -28,13 +28,6 @@ export const Search = (p: IconProps) => (
   </Svg>
 );
 
-export const Cloud = (p: IconProps) => (
-  <Svg {...p}>
-    <path d="M7 18h9.5a3.5 3.5 0 0 0 .4-7A5 5 0 0 0 7.2 9.6 4.2 4.2 0 0 0 7 18Z" />
-    <path d="M9.5 13.8 11 15.3l3.2-3.4" />
-  </Svg>
-);
-
 export const More = (p: IconProps) => (
   <Svg {...p}>
     <circle cx="12" cy="5.5" r="1" fill="currentColor" stroke="none" />
@@ -62,12 +55,6 @@ export const Gear = (p: IconProps) => (
 export const Plus = (p: IconProps) => (
   <Svg {...p}>
     <path d="M12 5v14M5 12h14" strokeWidth={2} />
-  </Svg>
-);
-
-export const Play = (p: IconProps) => (
-  <Svg {...p}>
-    <path d="M9 7.5v9l7-4.5-7-4.5Z" fill="currentColor" stroke="none" />
   </Svg>
 );
 
@@ -226,12 +213,6 @@ export const Folder = (p: IconProps) => (
   </Svg>
 );
 
-export const ArrowUpDown = (p: IconProps) => (
-  <Svg {...p}>
-    <path d="M8 5v14M8 5 5 8.2M8 5l3 3.2M16 19V5M16 19l-3-3.2M16 19l3-3.2" />
-  </Svg>
-);
-
 
 
 export const Copy = (p: IconProps) => (
@@ -317,12 +298,6 @@ export const EyeOff = (p: IconProps) => (
   <Svg {...p}>
     <path d="M4 5.5 20 19" />
     <path d="M9.6 7.2A9.6 9.6 0 0 1 12 7c6 0 9.2 5 9.2 5a17 17 0 0 1-2.7 3.2M6.2 8.6A16.7 16.7 0 0 0 2.8 12S6 17 12 17c1 0 2-.2 2.8-.6" />
-  </Svg>
-);
-
-export const Trash = (p: IconProps) => (
-  <Svg {...p}>
-    <path d="M4 7h16M9 7V5h6v2M6 7l1 13h10l1-13" />
   </Svg>
 );
 

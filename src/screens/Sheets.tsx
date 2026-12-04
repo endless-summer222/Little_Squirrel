@@ -3,24 +3,17 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, ty
 import { converter, formatHex } from 'culori';
 import { parseHex } from '../core/pixels';
 import type { BlendMode, Layer, LayerGroup } from '../core/types';
-import type { SelectTool } from '../components/CanvasStage';
 import { useApp } from '../state/useApp';
 import { ColorWheel } from '../components/ColorWheel';
 import {
-  Check,
   ChevronDown,
   Lock,
   Unlock,
-  Ellipse,
   Eye,
   EyeOff,
   Folder,
-  Lasso,
-  Move,
   Plus,
   Pencil,
-  RectIcon,
-  Wand,
 } from '../components/icons';
 
 export function Sheet({
@@ -213,30 +206,6 @@ export function RenameSheet({
           保存
         </button>
       </div>
-    </Sheet>
-  );
-}
-
-export function SettingsSheet() {
-  const rows: [string, string][] = [
-    ['主题', '深色'],
-    ['透明区显示', '棋盘格'],
-    ['顶栏切换器', '图层'],
-    ['双指轻点撤销', '开'],
-    ['三指轻点重做', '开'],
-    ['网格默认显示', '开'],
-    ['历史内存上限', '96 MB'],
-    ['语言', '简体中文'],
-    ['版本', '0.11-preview'],
-  ];
-  return (
-    <Sheet title="设置">
-      {rows.map(([k, v]) => (
-        <div className="row" key={k}>
-          <span>{k}</span>
-          <span className="muted">{v}</span>
-        </div>
-      ))}
     </Sheet>
   );
 }
@@ -479,49 +448,6 @@ export function ColorSheet({
 
 export type SelectionTool = 'rect' | 'ellipse' | 'lasso' | 'polygon' | 'wand' | 'move';
 
-export function SelectionSheet({
-  tool,
-  onPick,
-  onSelectAll,
-  onInvert,
-}: {
-  tool: SelectTool;
-  onPick: (t: SelectTool) => void;
-  onSelectAll: () => void;
-  onInvert: () => void;
-}) {
-  const tools: { id: SelectTool; label: string; icon: ReactNode }[] = [
-    { id: 'rect', label: '矩形', icon: <RectIcon size={20} /> },
-    { id: 'ellipse', label: '椭圆', icon: <Ellipse size={20} /> },
-    { id: 'lasso', label: '套索', icon: <Lasso size={20} /> },
-    { id: 'wand', label: '魔棒', icon: <Wand size={20} /> },
-    { id: 'move', label: '移动', icon: <Move size={20} /> },
-  ];
-  return (
-    <Sheet title="选区工具">
-      <div className="sel-grid">
-        {tools.map((it) => (
-          <button
-            key={it.id}
-            className={`sel-tool ${tool === it.id ? 'sel' : ''}`}
-            onClick={() => onPick(it.id)}
-          >
-            {it.icon}
-            <span>{it.label}</span>
-          </button>
-        ))}
-      </div>
-      <div className="sel-actions">
-        <button className="chipbtn" onClick={onSelectAll}>全选</button>
-        <button className="chipbtn" onClick={onInvert}>反选</button>
-      </div>
-      <p className="muted" style={{ margin: '12px 0 0' }}>
-        默认矩形；选中工具后在画布上拖拽创建选区。
-      </p>
-    </Sheet>
-  );
-}
-
 const BLEND_LABEL: Record<string, string> = {
   normal: '正常',
   multiply: '正片叠底',
@@ -604,6 +530,7 @@ export function LayersSheet({
   onBlend,
   onAdd,
   onAddGroup,
+  onDeleteGroup,
   onToggleGroup,
   onAssignGroup,
   onRename,
@@ -624,6 +551,7 @@ export function LayersSheet({
   onBlend: (id: string, blend: BlendMode) => void;
   onAdd: () => void;
   onAddGroup: (parentId?: string) => void;
+  onDeleteGroup: (id: string) => void;
   onToggleGroup: (id: string) => void;
   onAssignGroup: (layerId: string, groupId: string | null) => void;
   onRename: (id: string, name: string) => void;
@@ -776,6 +704,16 @@ export function LayersSheet({
                 }}
               >
                 ＋
+              </button>
+              <button
+                className="eye danger"
+                aria-label="删除文件夹"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDeleteGroup(row.group.id);
+                }}
+              >
+                ×
               </button>
             </div>
           );
@@ -1063,14 +1001,6 @@ export function EffectsSheet({
         应用到当前图层，可撤销。
       </p>
     </Sheet>
-  );
-}
-
-export function SelectionBadge() {
-  return (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: '#7CB342' }}>
-      <Check size={14} /> 选区
-    </span>
   );
 }
 

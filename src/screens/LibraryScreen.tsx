@@ -1,5 +1,4 @@
 ﻿import { useEffect, useMemo, useRef, useState } from 'react';
-import { createDemoTexture } from '../core/pixels';
 import { compositeLayers, ensureLayers } from '../core/layers';
 import { saveProjectPng } from '../core/export';
 import { perfectPixel, type PerfectPixelResult } from '../core/perfectPixel';
@@ -52,7 +51,7 @@ function FileCard({
     if (project.layers && project.layers.length > 0) {
       return compositeLayers(ensureLayers(project), project.width, project.height, project.bgColor);
     }
-    return createDemoTexture(Math.max(project.width, project.height), project.id);
+    return new Uint8ClampedArray(project.width * project.height * 4);
   }, [project]);
 
   return (
@@ -348,8 +347,10 @@ export function LibraryScreen() {
     if (dragProject.layers && dragProject.layers.length > 0) {
       return compositeLayers(ensureLayers(dragProject), dragProject.width, dragProject.height);
     }
-    return createDemoTexture(Math.max(dragProject.width, dragProject.height), dragProject.id);
+    return new Uint8ClampedArray(dragProject.width * dragProject.height * 4);
   }, [dragProject]);
+
+
 
 
 

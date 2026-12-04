@@ -163,6 +163,7 @@ export function CanvasStage({
   const loupeRef = useRef<HTMLCanvasElement | null>(null);
   const [shape, setShape] = useState<{ start: { x: number; y: number }; cur: { x: number; y: number }; points: { x: number; y: number }[] } | null>(null);
   const moving = useRef<{ x: number; y: number } | null>(null);
+  const shadeLast = useRef<{ x: number; y: number } | null>(null);
   const tfDrag = useRef<{ kind: 'corner' | 'move'; index: number; lastX: number; lastY: number } | null>(null);
   const gesture = useRef({
     max: 0,
@@ -461,6 +462,29 @@ export function CanvasStage({
     draw();
   };
 
+  const shadeSegment = (x0: number, y0: number, x1: number, y1: number) => {
+    let x = x0;
+    let y = y0;
+    const dx = Math.abs(x1 - x0);
+    const dy = -Math.abs(y1 - y0);
+    const sx = x0 < x1 ? 1 : -1;
+    const sy = y0 < y1 ? 1 : -1;
+    let err = dx + dy;
+    for (;;) {
+      shadeAt(x, y);
+      if (x === x1 && y === y1) break;
+      const e2 = 2 * err;
+      if (e2 >= dy) {
+        err += dy;
+        x += sx;
+      }
+      if (e2 <= dx) {
+        err += dx;
+        y += sy;
+      }
+    }
+  };
+
   const floodFill = (sx: number, sy: number) => {
     if (!activePixels) return;
     let samplePixels = activePixels;
@@ -563,6 +587,9 @@ export function CanvasStage({
           return;
         }
       }
+      // 变换进行中：只允许拖角点或拖整体，其余指针输入一律忽略，
+      // 避免误触新建选区、落笔或取色把正在预览的变换状态打乱
+      return;
     }
 
     const { x, y } = toTexel(e.clientX, e.clientY);
@@ -640,6 +667,7 @@ export function CanvasStage({
     last.current = null;
     visited.current = new Uint8Array(width * height);
     if (tool === 'shade') {
+      shadeLast.current = { x, y };
       shadeAt(x, y);
       return;
     }
@@ -651,8 +679,16 @@ export function CanvasStage({
     if (tfDrag.current) {
       const d = tfDrag.current;
       if (d.kind === 'corner') {
-        const t = toTexel(e.clientX, e.clientY);
-        onTransformCorner(d.index, t.x + 0.5, t.y + 0.5);
+        // 传连续画布坐标，由编辑器吸附到整像素边界；
+        // 旧实现传的是像素中心（x+0.5），角点会落在半像素上
+        const r = wrapRef.current?.getBoundingClientRect();
+        if (r) {
+          onTransformCorner(
+            d.index,
+            (e.clientX - r.left - pan.x) / zoom,
+            (e.clientY - r.top - pan.y) / zoom,
+          );
+        }
       } else {
         const dx = e.clientX - d.lastX;
         const dy = e.clientY - d.lastY;
@@ -722,8 +758,12 @@ export function CanvasStage({
     if (!drawing.current) return;
     const { x, y } = toTexel(e.clientX, e.clientY);
     if (x < 0 || y < 0 || x >= width || y >= height) return;
-    if (tool === 'shade') shadeAt(x, y);
-    else paintAt(x, y);
+    if (tool === 'shade') {
+      const prev = shadeLast.current;
+      if (prev) shadeSegment(prev.x, prev.y, x, y);
+      else shadeAt(x, y);
+      shadeLast.current = { x, y };
+    } else paintAt(x, y);
   };
 
   const endPointer = (e: ReactPointerEvent<HTMLDivElement>) => {

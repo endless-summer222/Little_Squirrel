@@ -30,7 +30,7 @@ export function makeSelection(mask: Uint8Array, w: number, h: number): Selection
   return { mask, bounds: boundsOf(mask, w, h) };
 }
 
-export function emptyMask(w: number, h: number): Uint8Array {
+function emptyMask(w: number, h: number): Uint8Array {
   return new Uint8Array(w * h);
 }
 

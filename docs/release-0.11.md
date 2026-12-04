@@ -35,6 +35,10 @@
 
 ## 本次反馈修复
 
+- 移除内置示例工程与占位示例图，首次启动为空图库（旧 sample-1/2/3 自动清理）
+- 图层文件夹支持删除：子图层/子文件夹上移到父级
+- 修复像素完美开关无效：关闭时保留 L 形转角，开启时去除 1px 转角
+- 明度笔按 Bresenham 补间，快速划动不再断点
 - 图库文件夹限定为单层：文件夹内不再提供新建文件夹，旧嵌套数据加载时拍平
 - 修复返回：编辑器/设置页系统返回键先回图库，不再直接退出
 - 设置页头部固定，头图与内容分离滚动
@@ -72,7 +76,7 @@
 
 - APK：`apk/LittleSquirrel-0.11-preview.apk`
 - 校验文件：`apk/LittleSquirrel-0.11-preview.apk.sha256`
-- SHA-256：`37c5a412b3fab27b56fb46c80be759cec899d74202435500832eaccd20cb46b6`
+- SHA-256：`6220ea49a5d119f61c29072f30353f8981af9852c7085c4836c7c7c5946ba1a3`
 - GitHub Releases 直接上传 APK 与 .sha256；官网页面属独立项目，只引用这些文件
 
 签名文件：`C:\development\keystore\little-squirrel-release.jks`，密码信息在同目录外的 `keystore-info.txt`

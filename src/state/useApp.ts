@@ -1,7 +1,6 @@
 import { create } from 'zustand';
 import type { Layer, LayerGroup, Overlay, Project } from '../core/types';
 import { createLayer } from '../core/layers';
-import { createDemoTexture } from '../core/pixels';
 import {
   deleteProjects,
   loadProjects,
@@ -73,37 +72,7 @@ interface AppState {
   showToast: (message: string) => void;
 }
 
-const today = new Date().toISOString().slice(0, 10);
-
-const initialProjects: Project[] = [
-  {
-    id: 'sample-1',
-    name: '示例 01',
-    kind: 'file',
-    width: 32,
-    height: 32,
-    updatedAt: today,
-    folderId: null,
-  },
-  {
-    id: 'sample-2',
-    name: '示例 02',
-    kind: 'file',
-    width: 64,
-    height: 64,
-    updatedAt: today,
-    folderId: null,
-  },
-  {
-    id: 'sample-3',
-    name: '示例 03',
-    kind: 'file',
-    width: 128,
-    height: 128,
-    updatedAt: today,
-    folderId: null,
-  },
-];
+const initialProjects: Project[] = [];
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 let hydratePromise: Promise<void> | null = null;
@@ -131,7 +100,7 @@ function normalize(p: Project & { size?: number }): Project {
             width,
             height,
             '图层 1',
-            p.pixels ?? createDemoTexture(Math.max(width, height), p.id),
+            p.pixels ?? new Uint8ClampedArray(width * height * 4),
           ),
         ];
   return {
@@ -161,11 +130,15 @@ export const useApp = create<AppState>((set, get) => ({
             window.setTimeout(() => reject(new Error('storage timeout')), 4000),
           ),
         ]);
-        if (rows.length === 0) {
+        const SAMPLE_IDS = ['sample-1', 'sample-2', 'sample-3'];
+        const stale = rows.filter((p) => SAMPLE_IDS.includes(p.id)).map((p) => p.id);
+        if (stale.length) void deleteProjects(stale);
+        const kept = rows.filter((p) => !SAMPLE_IDS.includes(p.id));
+        if (kept.length === 0) {
           await saveProjects(initialProjects);
           set({ projects: initialProjects, ready: true });
         } else {
-          const projects = rows
+          const projects = kept
             .map((p) => {
               const n = normalize(p);
               return n.kind === 'folder' && n.folderId ? { ...n, folderId: null } : n;

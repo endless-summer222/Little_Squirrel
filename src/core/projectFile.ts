@@ -17,7 +17,7 @@ function fromBase64(s: string): Uint8ClampedArray {
 }
 
 /** 工程序列化为 .uvproj（JSON + base64 像素） */
-export function serializeProject(project: Project): string {
+function serializeProject(project: Project): string {
   const layers = (project.layers ?? []).map((l) => ({
     ...l,
     pixels: toBase64(l.pixels),

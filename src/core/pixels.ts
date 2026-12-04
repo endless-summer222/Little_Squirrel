@@ -25,10 +25,6 @@ export function toHex(c: RGBA): string {
   return `#${p(c.r)}${p(c.g)}${p(c.b)}`.toUpperCase();
 }
 
-export function createBuffer(size: number): Uint8ClampedArray {
-  return new Uint8ClampedArray(size * size * 4);
-}
-
 export function setPixel(
   buf: Uint8ClampedArray,
   w: number,
@@ -57,7 +53,7 @@ export function getPixel(
 }
 
 /** 方形笔刷落点 */
-export function stamp(
+function stamp(
   buf: Uint8ClampedArray,
   w: number,
   h: number,
@@ -132,85 +128,10 @@ export function cloneBuffer(buf: Uint8ClampedArray): Uint8ClampedArray {
   return new Uint8ClampedArray(buf);
 }
 
-function mulberry32(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a += 0x6d2b79f5;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-export function hashSeed(text: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < text.length; i += 1) {
-    h ^= text.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h >>> 0;
-}
-
-const MINT = ['#DCE8E4', '#EAF2EF', '#CFD9D6', '#F3F7F5', '#C6D2CF', '#E6EFEC'];
-const ACCENT = ['#E9E4F4', '#F6F4FA', '#D8D3E6'];
-
 /**
  * 生成一张 32×32 的“皮肤/UV”示例贴图：
  * 左右两块浅薄荷色色块 + 中间透明竖条 + 底部深色块，接近界面参考图的观感。
  */
-export function createDemoTexture(size: number, seedText: string): Uint8ClampedArray {
-  const buf = createBuffer(size);
-  const rand = mulberry32(hashSeed(seedText));
-  const unit = Math.max(2, Math.round(size / 8));
-
-  const blocks = (x0: number, x1: number) => {
-    for (let y = unit; y < size - unit * 1.5; y += unit) {
-      for (let x = x0; x < x1; x += unit) {
-        const roll = rand();
-        const palette = roll > 0.86 ? ACCENT : MINT;
-        const hex = palette[Math.floor(rand() * palette.length)];
-        const c = parseHex(hex);
-        const wBlock = Math.min(unit, size - x);
-        const hBlock = Math.min(unit, size - y);
-        for (let dy = 0; dy < hBlock; dy += 1) {
-          for (let dx = 0; dx < wBlock; dx += 1) {
-            setPixel(buf, size, size, x + dx, y + dy, c);
-          }
-        }
-      }
-    }
-  };
-
-  const left0 = Math.round(size * 0.12);
-  const left1 = Math.round(size * 0.42);
-  const right0 = Math.round(size * 0.58);
-  const right1 = Math.round(size * 0.88);
-
-  blocks(left0, left1);
-  blocks(right0, right1);
-
-  // 中间透明竖条（对应参考图中间的白色留白）
-  for (let y = 0; y < size; y += 1) {
-    for (let x = left1; x < right0; x += 1) {
-      setPixel(buf, size, size, x, y, { r: 0, g: 0, b: 0, a: 0 });
-    }
-  }
-
-  // 底部深色块
-  const dark = parseHex('#1F2937');
-  const bw = Math.max(2, Math.round(size * 0.12));
-  const bx = Math.round(size / 2 - bw / 2);
-  const by = size - Math.max(3, Math.round(size * 0.18));
-  for (let y = by; y < by + Math.max(2, Math.round(size * 0.1)); y += 1) {
-    for (let x = bx; x < bx + bw; x += 1) {
-      setPixel(buf, size, size, x, y, dark);
-    }
-  }
-
-  return buf;
-}
-
 
 const toHslA = converter('hsl');
 const toHsvA = converter('hsv');
