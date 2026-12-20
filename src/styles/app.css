@@ -1,4 +1,4 @@
-﻿:root {
+:root {
   --bg: #1b1b1d;
   --bg-raised: #232326;
   --card: #232326;
@@ -426,6 +426,37 @@ button {
   top: 6px;
   right: 6px;
   color: #7d7d84;
+}
+
+.tile-toggles {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 4;
+  display: flex;
+  gap: 6px;
+}
+
+.tile-chip {
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: rgba(24, 24, 27, 0.86);
+  border: 1px solid #3a3a40;
+  color: #b9b9bf;
+  font-size: 11px;
+  font-weight: 600;
+  backdrop-filter: blur(6px);
+}
+
+.tile-chip.on {
+  background: var(--green);
+  border-color: var(--green);
+  color: var(--accent-ink);
+}
+
+.tile-chip:active {
+  transform: scale(0.96);
 }
 
 .param-row {
@@ -1208,6 +1239,27 @@ input.hue-track::-webkit-slider-thumb {
 
 .sel-bar::-webkit-scrollbar {
   display: none;
+}
+
+.wand-threshold {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 54px;
+  color: #b9b9bf;
+  font-size: 12px;
+}
+
+.wand-threshold input[type='range'] {
+  width: 86px;
+}
+
+.wand-threshold .val {
+  min-width: 34px;
+  color: var(--text);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .sel-btn {

@@ -11,6 +11,8 @@ interface WandMsg {
   y: number;
   tolerance: number;
   contiguous: boolean;
+  wrapX?: boolean;
+  wrapY?: boolean;
 }
 
 interface ExportMsg {
@@ -33,6 +35,8 @@ self.onmessage = async (e: MessageEvent<Msg>) => {
         tolerance: msg.tolerance,
         contiguous: msg.contiguous,
         sample: 'composite',
+        wrapX: msg.wrapX,
+        wrapY: msg.wrapY,
       });
       (self as unknown as Worker).postMessage({ id: msg.id, mask }, [mask.buffer]);
       return;

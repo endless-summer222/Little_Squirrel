@@ -68,6 +68,9 @@ interface Props {
   bucketTolerance: number;
   contiguous: boolean;
   bucketAll: boolean;
+  /** 沿 X / Y 轴平铺：绘制跨边界环绕，画布重复显示 */
+  tileX: boolean;
+  tileY: boolean;
   onSelectShape: (shape: SelectShape) => void;
   onMoveStart: (x: number, y: number) => void;
   onMoveDelta: (dx: number, dy: number) => void;
@@ -94,14 +97,6 @@ function getChecker(ctx: CanvasRenderingContext2D): CanvasPattern | null {
   tctx.fillRect(8, 8, 8, 8);
   checkerPattern = ctx.createPattern(tile, 'repeat');
   return checkerPattern;
-}
-
-function clampRect(x: number, y: number, w: number, h: number, W: number, H: number): Rect {
-  const x0 = Math.max(0, x);
-  const y0 = Math.max(0, y);
-  const x1 = Math.min(W, x + w);
-  const y1 = Math.min(H, y + h);
-  return { x: x0, y: y0, w: Math.max(0, x1 - x0), h: Math.max(0, y1 - y0) };
 }
 
 export function CanvasStage({
@@ -145,6 +140,8 @@ export function CanvasStage({
   bucketTolerance,
   contiguous,
   bucketAll,
+  tileX,
+  tileY,
   onSelectShape,
   onMoveStart,
   onMoveDelta,
@@ -226,36 +223,52 @@ export function CanvasStage({
     const iw = width * zoom;
     const ih = height * zoom;
 
-    // 图片区域的透明棋盘格（屏幕空间）
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(pan.x, pan.y, iw, ih);
-    ctx.clip();
-    const pattern = getChecker(ctx);
-    if (pattern) {
-      ctx.fillStyle = pattern;
-      ctx.fillRect(pan.x, pan.y, iw, ih);
+    // 图片区域的透明棋盘格（屏幕空间）；平铺预览时铺满对应方向
+    const bgX0 = tileX ? 0 : Math.max(0, pan.x);
+    const bgX1 = tileX ? vw : Math.min(vw, pan.x + iw);
+    const bgY0 = tileY ? 0 : Math.max(0, pan.y);
+    const bgY1 = tileY ? vh : Math.min(vh, pan.y + ih);
+    if (bgX1 > bgX0 && bgY1 > bgY0) {
+      const checker = getChecker(ctx);
+      if (checker) {
+        ctx.fillStyle = checker;
+        ctx.fillRect(bgX0, bgY0, bgX1 - bgX0, bgY1 - bgY0);
+      }
     }
-    ctx.restore();
 
-    // 只画视口内的源区域
-    const sx = Math.max(0, -pan.x / zoom);
-    const sy = Math.max(0, -pan.y / zoom);
-    const sw = Math.min(width - sx, vw / zoom);
-    const sh = Math.min(height - sy, vh / zoom);
-    if (sw > 0 && sh > 0) {
-      ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(
-        source,
-        sx,
-        sy,
-        sw,
-        sh,
-        pan.x + sx * zoom,
-        pan.y + sy * zoom,
-        sw * zoom,
-        sh * zoom,
-      );
+    // 纹理：平铺时用 pattern 沿开启的轴重复，未平铺时只画主画布可见区域
+    ctx.imageSmoothingEnabled = false;
+    if (tileX || tileY) {
+      const mode = tileX && tileY ? 'repeat' : tileX ? 'repeat-x' : 'repeat-y';
+      const pat = ctx.createPattern(source, mode);
+      if (pat) {
+        ctx.save();
+        ctx.translate(pan.x, pan.y);
+        ctx.scale(zoom, zoom);
+        ctx.fillStyle = pat;
+        const vx = Math.floor(-pan.x / zoom) - 1;
+        const vy = Math.floor(-pan.y / zoom) - 1;
+        ctx.fillRect(vx, vy, Math.ceil(vw / zoom) + 2, Math.ceil(vh / zoom) + 2);
+        ctx.restore();
+      }
+    } else {
+      const sx = Math.max(0, -pan.x / zoom);
+      const sy = Math.max(0, -pan.y / zoom);
+      const sw = Math.min(width - sx, vw / zoom);
+      const sh = Math.min(height - sy, vh / zoom);
+      if (sw > 0 && sh > 0) {
+        ctx.drawImage(
+          source,
+          sx,
+          sy,
+          sw,
+          sh,
+          pan.x + sx * zoom,
+          pan.y + sy * zoom,
+          sw * zoom,
+          sh * zoom,
+        );
+      }
     }
 
     // 边框
@@ -363,7 +376,7 @@ export function CanvasStage({
       }
       ctx.globalAlpha = 1;
     }
-  }, [source, width, height, zoom, pan, viewport, selection, selPath, selTool, selOffset, shape, ants, gridColor, gridOn, gridStep, transformCorners]);
+  }, [source, width, height, zoom, pan, viewport, selection, selPath, selTool, selOffset, shape, ants, gridColor, gridOn, gridStep, transformCorners, tileX, tileY]);
 
   useEffect(() => {
     draw();
@@ -404,6 +417,33 @@ export function CanvasStage({
     };
   };
 
+  /** 该轴未开启平铺时，指针必须落在主画布内；开启后允许落在重复预览上 */
+  const pointerAllowed = (x: number, y: number) =>
+    (tileX || (x >= 0 && x < width)) && (tileY || (y >= 0 && y < height));
+
+  /** 把落入重复预览的坐标折回主画布 */
+  const wrapTexel = (x: number, y: number) => ({
+    x: tileX ? ((x % width) + width) % width : x,
+    y: tileY ? ((y % height) + height) % height : y,
+  });
+
+  const markDirty = (x: number, y: number, w: number, h: number) => {
+    let x0 = Math.max(0, x);
+    let x1 = Math.min(width, x + w);
+    let y0 = Math.max(0, y);
+    let y1 = Math.min(height, y + h);
+    // 跨边界的笔画会环绕到对侧，整条轴都要重新合成
+    if (tileX && (x < 0 || x + w > width)) {
+      x0 = 0;
+      x1 = width;
+    }
+    if (tileY && (y < 0 || y + h > height)) {
+      y0 = 0;
+      y1 = height;
+    }
+    onDirty({ x: x0, y: y0, w: Math.max(0, x1 - x0), h: Math.max(0, y1 - y0) });
+  };
+
   const paintAt = (x: number, y: number) => {
     if (!activePixels) return;
     const rgba: RGBA =
@@ -422,17 +462,14 @@ export function CanvasStage({
       selection?.mask,
       pixelPerfect && brush === 1,
       alphaLock,
+      { wrapX: tileX, wrapY: tileY },
     );
     const half = Math.floor(brush / 2);
-    onDirty(
-      clampRect(
-        Math.min(from.x, x) - half,
-        Math.min(from.y, y) - half,
-        Math.abs(x - from.x) + brush,
-        Math.abs(y - from.y) + brush,
-        width,
-        height,
-      ),
+    markDirty(
+      Math.min(from.x, x) - half,
+      Math.min(from.y, y) - half,
+      Math.abs(x - from.x) + brush,
+      Math.abs(y - from.y) + brush,
     );
     last.current = { x, y };
     draw();
@@ -445,9 +482,12 @@ export function CanvasStage({
     const half = Math.floor(brush / 2);
     for (let dy = 0; dy < brush; dy += 1) {
       for (let dx = 0; dx < brush; dx += 1) {
-        const px = x + dx - half;
-        const py = y + dy - half;
-        if (px < 0 || py < 0 || px >= width || py >= height) continue;
+        let px = x + dx - half;
+        let py = y + dy - half;
+        if (tileX) px = ((px % width) + width) % width;
+        else if (px < 0 || px >= width) continue;
+        if (tileY) py = ((py % height) + height) % height;
+        else if (py < 0 || py >= height) continue;
         const idx = py * width + px;
         if (seen[idx]) continue;
         seen[idx] = 1;
@@ -458,7 +498,7 @@ export function CanvasStage({
         setPixel(activePixels, width, height, px, py, adjustPixel(src, shadeL, shadeS));
       }
     }
-    onDirty(clampRect(x - half, y - half, brush, brush, width, height));
+    markDirty(x - half, y - half, brush, brush);
     draw();
   };
 
@@ -496,6 +536,8 @@ export function CanvasStage({
       tolerance: bucketTolerance,
       contiguous,
       sample: bucketAll ? 'composite' : 'layer',
+      wrapX: tileX,
+      wrapY: tileY,
     });
     const fill = { ...parseHex(color), a: alpha };
     const b = boundsOf(region, width, height);
@@ -593,15 +635,27 @@ export function CanvasStage({
     }
 
     const { x, y } = toTexel(e.clientX, e.clientY);
-    if (x < 0 || y < 0 || x >= width || y >= height) return;
+    const insidePrimary = x >= 0 && y >= 0 && x < width && y < height;
+    if (!insidePrimary) {
+      // 平铺后允许从重复预览上下笔；选择框等操作仍限定在主画布
+      const canWrapPointer =
+        tool === 'pencil' ||
+        tool === 'eraser' ||
+        tool === 'shade' ||
+        tool === 'bucket' ||
+        tool === 'dropper' ||
+        (tool === 'select' && selTool === 'wand');
+      if (!canWrapPointer || !pointerAllowed(x, y)) return;
+    }
 
     if (tool === 'dropper') {
       const sctx = source.getContext('2d');
       if (!sctx) return;
+      const pick = wrapTexel(x, y);
       const n = Math.max(1, dropSize);
       const half = Math.floor(n / 2);
-      const sx = Math.max(0, Math.min(width - n, x - half));
-      const sy = Math.max(0, Math.min(height - n, y - half));
+      const sx = Math.max(0, Math.min(width - n, pick.x - half));
+      const sy = Math.max(0, Math.min(height - n, pick.y - half));
       const d = sctx.getImageData(sx, sy, n, n).data;
       let r = 0;
       let g = 0;
@@ -626,7 +680,8 @@ export function CanvasStage({
     }
     if (tool === 'bucket') {
       onBeginStroke();
-      floodFill(x, y);
+      const fillAt = wrapTexel(x, y);
+      floodFill(fillAt.x, fillAt.y);
       return;
     }
     if (tool === 'select') {
@@ -647,7 +702,8 @@ export function CanvasStage({
         return;
       }
       if (selTool === 'wand') {
-        onSelectShape({ kind: 'wand', x, y });
+        const hit = wrapTexel(x, y);
+        onSelectShape({ kind: 'wand', x: hit.x, y: hit.y });
         return;
       }
       if (selTool === 'move') {
@@ -757,7 +813,7 @@ export function CanvasStage({
 
     if (!drawing.current) return;
     const { x, y } = toTexel(e.clientX, e.clientY);
-    if (x < 0 || y < 0 || x >= width || y >= height) return;
+    if (!pointerAllowed(x, y)) return;
     if (tool === 'shade') {
       const prev = shadeLast.current;
       if (prev) shadeSegment(prev.x, prev.y, x, y);

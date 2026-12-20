@@ -169,6 +169,10 @@ export interface WandOptions {
   tolerance: number; // 0..255
   contiguous: boolean;
   sample: 'layer' | 'composite';
+  /** 连续模式下跨左右边界连通（X 轴平铺） */
+  wrapX?: boolean;
+  /** 连续模式下跨上下边界连通（Y 轴平铺） */
+  wrapY?: boolean;
 }
 
 function closeEnough(
@@ -225,9 +229,13 @@ export function magicWand(
     const x = idx % w;
     const y = (idx - x) / w;
     if (x > 0) stack.push(idx - 1);
+    else if (opts.wrapX) stack.push(idx + w - 1);
     if (x < w - 1) stack.push(idx + 1);
+    else if (opts.wrapX) stack.push(idx - (w - 1));
     if (y > 0) stack.push(idx - w);
+    else if (opts.wrapY) stack.push(idx + (h - 1) * w);
     if (y < h - 1) stack.push(idx + w);
+    else if (opts.wrapY) stack.push(idx - (h - 1) * w);
   }
   return mask;
 }

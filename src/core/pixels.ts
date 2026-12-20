@@ -7,6 +7,16 @@ export interface RGBA {
   a: number;
 }
 
+export interface WrapOpts {
+  wrapX?: boolean;
+  wrapY?: boolean;
+}
+
+function wrapCoord(v: number, n: number): number {
+  const r = v % n;
+  return r < 0 ? r + n : r;
+}
+
 export function parseHex(hex: string): RGBA {
   const h = hex.replace('#', '').trim();
   const full =
@@ -63,13 +73,17 @@ function stamp(
   c: RGBA,
   mask?: Uint8Array | null,
   alphaLock = false,
+  wrap?: WrapOpts,
 ): void {
   const half = Math.floor(size / 2);
   for (let dy = 0; dy < size; dy += 1) {
     for (let dx = 0; dx < size; dx += 1) {
-      const px = x + dx - half;
-      const py = y + dy - half;
-      if (px < 0 || py < 0 || px >= w || py >= h) continue;
+      let px = x + dx - half;
+      let py = y + dy - half;
+      if (wrap?.wrapX) px = wrapCoord(px, w);
+      else if (px < 0 || px >= w) continue;
+      if (wrap?.wrapY) py = wrapCoord(py, h);
+      else if (py < 0 || py >= h) continue;
       const mi = py * w + px;
       if (mask && !mask[mi]) continue;
       if (alphaLock && buf[mi * 4 + 3] === 0) continue;
@@ -96,6 +110,7 @@ export function strokeLine(
   mask?: Uint8Array | null,
   skipStart = false,
   alphaLock = false,
+  wrap?: WrapOpts,
 ): void {
   let x = x0;
   let y = y0;
@@ -108,7 +123,7 @@ export function strokeLine(
   let first = true;
   for (;;) {
     if (!(first && skipStart && !(x === x1 && y === y1))) {
-      stamp(buf, w, h, x, y, size, c, mask, alphaLock);
+      stamp(buf, w, h, x, y, size, c, mask, alphaLock, wrap);
     }
     first = false;
     if (x === x1 && y === y1) break;

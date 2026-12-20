@@ -276,7 +276,10 @@ export function EditorScreen() {
   }, []);
   const [pixelPerfect, setPixelPerfect] = useState(true);
   const [threshold, setThreshold] = useState(0);
+  const [wandThreshold, setWandThreshold] = useState(0);
   const [contiguous, setContiguous] = useState(true);
+  const [tileX, setTileX] = useState(false);
+  const [tileY, setTileY] = useState(false);
   const [selection, setSelection] = useState<Selection | null>(null);
   const [selPath, setSelPath] = useState<Path2D | null>(null);
   const [selTool, setSelTool] = useState<SelectTool>('rect');
@@ -1067,7 +1070,7 @@ export function EditorScreen() {
     else {
       const cctx = composite.getContext('2d');
       const data = cctx ? cctx.getImageData(0, 0, width, height).data : active.pixels;
-      const tol = Math.round(threshold * 2.55);
+      const tol = Math.round(wandThreshold * 2.55);
       const baseMask = selection?.mask ?? null;
       const mode = selMode;
       const apply = (mask: Uint8Array | null) => {
@@ -1090,7 +1093,7 @@ export function EditorScreen() {
         wandPending.current.set(id, apply);
         const copy = new Uint8ClampedArray(data);
         wandWorker.current.postMessage(
-          { id, type: 'wand', pixels: copy.buffer, w: width, h: height, x: shape.x, y: shape.y, tolerance: tol, contiguous },
+          { id, type: 'wand', pixels: copy.buffer, w: width, h: height, x: shape.x, y: shape.y, tolerance: tol, contiguous, wrapX: tileX, wrapY: tileY },
           [copy.buffer],
         );
         return;
@@ -1099,6 +1102,8 @@ export function EditorScreen() {
           tolerance: tol,
           contiguous,
           sample: 'composite',
+          wrapX: tileX,
+          wrapY: tileY,
         });
       }
     }
@@ -2045,6 +2050,8 @@ export function EditorScreen() {
             bucketTolerance={Math.round(threshold * 2.55)}
             contiguous={contiguous}
             bucketAll={bucketAll}
+            tileX={tileX}
+            tileY={tileY}
             onSelectShape={handleSelectShape}
             onMoveStart={onMoveStart}
             onMoveDelta={onMoveDelta}
@@ -2074,6 +2081,26 @@ export function EditorScreen() {
               showToast(`已取色 ${hex}`);
             }}
           />
+          <div className="tile-toggles" role="group" aria-label="平铺">
+            <button
+              className={`tile-chip ${tileX ? 'on' : ''}`}
+              aria-pressed={tileX}
+              aria-label="X 轴平铺"
+              title="X 轴平铺：绘制左右环绕，并横向重复预览"
+              onClick={() => setTileX((v) => !v)}
+            >
+              X 平铺
+            </button>
+            <button
+              className={`tile-chip ${tileY ? 'on' : ''}`}
+              aria-pressed={tileY}
+              aria-label="Y 轴平铺"
+              title="Y 轴平铺：绘制上下环绕，并纵向重复预览"
+              onClick={() => setTileY((v) => !v)}
+            >
+              Y 平铺
+            </button>
+          </div>
           {fps > 0 && <div className="fps-meter">{fps} FPS</div>}
           {tool === 'select' && selection && (
             <button className="canvas-clear" onClick={selClear}>
@@ -2170,6 +2197,20 @@ export function EditorScreen() {
                   ))}
             </DropMenu>
           </div>
+          {selTool === 'wand' && (
+            <div className="wand-threshold">
+              <span>阈值</span>
+              <input
+                type="range"
+                min={0}
+                max={100}
+                value={wandThreshold}
+                aria-label="魔棒阈值"
+                onChange={(e) => setWandThreshold(Number(e.target.value))}
+              />
+              <span className="val">{wandThreshold}%</span>
+            </div>
+          )}
           <button className="sel-btn" disabled={!selection || !!floating} onClick={openTransform}>
             <Move size={22} />
             <span>变换</span>
