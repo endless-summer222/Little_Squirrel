@@ -21,6 +21,8 @@ export const FPS = { min: 1, max: 60, fallback: 10 } as const;
 
 export const ONION = { maxFrames: 3, opacityMin: 0.05, opacityMax: 0.8 } as const;
 
+export const OVERLAY_MAX_DATA_URL = 1_500_000;
+
 export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }

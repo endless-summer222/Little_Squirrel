@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { compositeLayers, createLayer, ensureLayers } from '../core/layers';
-import { saveProjectFrames, saveProjectPng } from '../core/export';
+import { saveProjectFrames, saveProjectPng, saveProjectSpriteSheet } from '../core/export';
 import { perfectPixel, type PerfectPixelResult } from '../core/perfectPixel';
 import { PerfectPixelSheet } from './PerfectPixelSheet';
 import { SpriteSheetSheet, type SpriteSheetData } from './SpriteSheetSheet';
 import { parseProject, saveProjectFile } from '../core/projectFile';
 import { CANVAS } from '../core/limits';
+import { formatProjectDate, timestampMs } from '../core/dates';
 import { createFrame, sequenceCanvasSize, sortFrameFiles } from '../core/frames';
 import { useApp, type Project } from '../state/useApp';
 import { TextureView } from '../components/TextureView';
@@ -19,6 +20,7 @@ import {
   Search,
 } from '../components/icons';
 import {
+  ExportSpriteSheetSheet,
   NewFolderSheet,
   NewProjectSheet,
   RenameSheet,
@@ -34,6 +36,42 @@ const SORT_LABEL: Record<SortKey, string> = {
   name: '名称',
   size: '尺寸',
 };
+
+const SORT_STORAGE_KEY = 'pixeluv.librarySort';
+
+function loadSortPref(): { sortKey: SortKey; sortAsc: boolean; saved: boolean } {
+  try {
+    const raw = localStorage.getItem(SORT_STORAGE_KEY);
+    if (!raw) return { sortKey: 'date', sortAsc: false, saved: false };
+    const parsed = JSON.parse(raw) as { sortKey?: unknown; sortAsc?: unknown };
+    const sortKey =
+      parsed.sortKey === 'custom' ||
+      parsed.sortKey === 'date' ||
+      parsed.sortKey === 'name' ||
+      parsed.sortKey === 'size'
+        ? parsed.sortKey
+        : 'date';
+    return { sortKey, sortAsc: parsed.sortAsc === true, saved: true };
+  } catch {
+    return { sortKey: 'date', sortAsc: false, saved: false };
+  }
+}
+
+function sortProjects(rows: Project[], sortKey: SortKey, sortAsc: boolean): Project[] {
+  const dir = sortAsc ? 1 : -1;
+  return [...rows].sort((a, b) => {
+    if (sortKey === 'custom') {
+      return (
+        (a.order ?? 1e9) - (b.order ?? 1e9) ||
+        timestampMs(b.updatedAt) - timestampMs(a.updatedAt)
+      );
+    }
+    if (a.kind !== b.kind) return a.kind === 'folder' ? -1 : 1;
+    if (sortKey === 'name') return a.name.localeCompare(b.name, 'zh') * dir;
+    if (sortKey === 'size') return (a.width * a.height - b.width * b.height) * dir;
+    return (timestampMs(a.updatedAt) - timestampMs(b.updatedAt)) * dir;
+  });
+}
 
 function FileCard({
   project,
@@ -77,7 +115,7 @@ function FileCard({
       <div className="meta">
         <div className="name">{project.name}</div>
         <div className="date">
-          {project.updatedAt}
+          {formatProjectDate(project.updatedAt)}
           {(project.frames?.length ?? 0) > 1 ? ` · ${project.frames?.length} 帧` : ''}
         </div>
       </div>
@@ -156,12 +194,26 @@ export function LibraryScreen() {
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
   const [folderId, setFolderId] = useState<string | null>(null);
-  const [sortKey, setSortKey] = useState<SortKey>('date');
-  const [sortAsc, setSortAsc] = useState(false);
+  const initialSort = useMemo(() => {
+    const pref = loadSortPref();
+    // 没有保存过排序方式时，如果历史工程已带自定义 order，则恢复为自定义排序
+    if (!pref.saved && projects.some((p) => typeof p.order === 'number')) {
+      return { ...pref, sortKey: 'custom' as SortKey };
+    }
+    return pref;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const [sortKey, setSortKey] = useState<SortKey>(initialSort.sortKey);
+  const [sortAsc, setSortAsc] = useState(initialSort.sortAsc);
   const [menuId, setMenuId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [exportPath, setExportPath] = useState<string | null>(null);
   const [spriteSheet, setSpriteSheet] = useState<SpriteSheetData | null>(null);
+  const [spriteExportProject, setSpriteExportProject] = useState<Project | null>(null);
+  const [pendingImport, setPendingImport] = useState<{
+    project: Project;
+    existing: Project;
+  } | null>(null);
   const [renameId, setRenameId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
 
@@ -189,6 +241,14 @@ export function LibraryScreen() {
   const [dropTarget, setDropTarget] = useState<{ type: 'folder' | 'project'; id: string } | null>(null);
   const suppressClick = useRef(false);
   const suppressClickTimer = useRef(0);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(SORT_STORAGE_KEY, JSON.stringify({ sortKey, sortAsc }));
+    } catch {
+      // 本地存储不可用时只影响排序记忆
+    }
+  }, [sortKey, sortAsc]);
   const openProject = useApp((s) => s.openProject);
   const dragTimer = useRef(0);
   const dragPos = useRef({ x: 0, y: 0 });
@@ -261,14 +321,55 @@ export function LibraryScreen() {
           moveProjectToFolder(id, folderId2);
           setSortKey('custom');
         } else if (projectId2 && projectId2 !== id) {
-          const ids = projects
-            .filter((p) => p.folderId === (dragged?.kind === 'folder' ? null : folderId))
+          const targetFolderId = dragged?.kind === 'folder' ? null : folderId;
+          const ids = sortProjects(
+            projects.filter((p) => p.folderId === targetFolderId),
+            sortKey,
+            sortAsc,
+          )
             .map((p) => p.id)
             .filter((projectId) => projectId !== id);
           const idx = ids.indexOf(projectId2);
           ids.splice(idx < 0 ? ids.length : idx, 0, id);
           reorderProjects(ids);
           setSortKey('custom');
+        } else if (dragged) {
+          // 拖到卡片之间的空隙（例如文件夹上方）也按指针位置插入，而不是必须压在某张卡片上
+          const grid = document.querySelector<HTMLElement>('.lib .grid');
+          const gridRect = grid?.getBoundingClientRect();
+          if (
+            grid &&
+            gridRect &&
+            event.clientX >= gridRect.left &&
+            event.clientX <= gridRect.right &&
+            event.clientY >= gridRect.top &&
+            event.clientY <= gridRect.bottom
+          ) {
+            const targetFolderId = dragged.kind === 'folder' ? null : folderId;
+            const ids = sortProjects(
+              projects.filter((p) => p.folderId === targetFolderId),
+              sortKey,
+              sortAsc,
+            )
+              .map((p) => p.id)
+              .filter((projectId) => projectId !== id);
+            let insertAt = ids.length;
+            for (const card of Array.from(
+              grid.querySelectorAll<HTMLElement>('[data-folder],[data-project]'),
+            )) {
+              const targetId = card.dataset.folder ?? card.dataset.project;
+              if (!targetId || targetId === id) continue;
+              const rect = card.getBoundingClientRect();
+              if (event.clientY < rect.top + rect.height / 2) {
+                const idx = ids.indexOf(targetId);
+                if (idx >= 0) insertAt = idx;
+                break;
+              }
+            }
+            ids.splice(insertAt, 0, id);
+            reorderProjects(ids);
+            setSortKey('custom');
+          }
         }
       }
       cleanup();
@@ -335,20 +436,12 @@ export function LibraryScreen() {
   );
 
   const list = useMemo(() => {
-    const kw = query.trim().toLowerCase();
+    // 文件夹页面没有搜索框，不继承主页搜索关键词，避免进入后文件被隐藏
+    const kw = folderId ? '' : query.trim().toLowerCase();
     const rows = projects
       .filter((p) => p.folderId === folderId)
-      .filter((p) => !kw || p.name.toLowerCase().includes(kw));
-    const dir = sortAsc ? 1 : -1;
-    return rows.sort((a, b) => {
-      if (a.kind !== b.kind) return a.kind === 'folder' ? -1 : 1;
-      if (sortKey === 'name') return a.name.localeCompare(b.name, 'zh') * dir;
-      if (sortKey === 'size') return (a.width * a.height - b.width * b.height) * dir;
-      if (sortKey === 'custom') {
-        return (a.order ?? 1e9) - (b.order ?? 1e9) || b.updatedAt.localeCompare(a.updatedAt);
-      }
-      return a.updatedAt.localeCompare(b.updatedAt) * dir;
-    });
+      .filter((p) => !kw || (p.name ?? '').toLowerCase().includes(kw));
+    return sortProjects(rows, sortKey, sortAsc);
   }, [projects, folderId, query, sortKey, sortAsc]);
 
   const dragProject = projects.find((p) => p.id === dragId) ?? null;
@@ -497,7 +590,15 @@ export function LibraryScreen() {
       <header className="lib-top">
         {folder ? (
           <>
-            <button className="icon-btn" aria-label="返回全部" onClick={() => setFolderId(null)}>
+            <button
+              className="icon-btn"
+              aria-label="返回全部"
+              onClick={() => {
+                setFolderId(null);
+                setQuery('');
+                setSearching(false);
+              }}
+            >
               <ChevronLeft />
             </button>
             <div className="lib-title">{folder.name}</div>
@@ -550,6 +651,8 @@ export function LibraryScreen() {
                   project={p}
                   onOpen={() => {
                     if (suppressClick.current) return;
+                    setQuery('');
+                    setSearching(false);
                     setFolderId(p.id);
                   }}
                   onMenu={() => setMenuId(p.id)}
@@ -624,8 +727,14 @@ export function LibraryScreen() {
           if (!f) return;
           try {
             const text = await f.text();
-            importFullProject(parseProject(text));
-            showToast('已导入工程');
+            const imported = parseProject(text);
+            const existing = useApp.getState().projects.find((p) => p.id === imported.id);
+            if (existing) {
+              setPendingImport({ project: imported, existing });
+            } else {
+              importFullProject(imported);
+              showToast('已导入工程');
+            }
           } catch {
             showToast('工程文件解析失败');
           }
@@ -721,6 +830,22 @@ export function LibraryScreen() {
             importSequenceProject(spriteSheet.name, width, height, frames, folderId);
             setSpriteSheet(null);
             showToast(`已切分并导入 ${frames.length} 帧（${width}×${height}）`);
+          }}
+        />
+      )}
+      {spriteExportProject && (
+        <ExportSpriteSheetSheet
+          frameCount={Math.max(1, spriteExportProject.frames?.length ?? 1)}
+          frameWidth={spriteExportProject.width}
+          frameHeight={spriteExportProject.height}
+          onExport={async (scale, columns) => {
+            const target = spriteExportProject;
+            setSpriteExportProject(null);
+            try {
+              await saveProjectSpriteSheet(target, scale, columns);
+            } catch {
+              showToast('导出失败');
+            }
           }}
         />
       )}
@@ -863,6 +988,15 @@ export function LibraryScreen() {
                 )}
                 <button
                   className="menu-row"
+                  onClick={() => {
+                    setSpriteExportProject(menuProject);
+                    setMenuId(null);
+                  }}
+                >
+                  导出精灵表
+                </button>
+                <button
+                  className="menu-row"
                   onClick={async () => {
                     const path = await saveProjectFile(menuProject);
                     setExportPath(path);
@@ -906,6 +1040,33 @@ export function LibraryScreen() {
             </button>
             <button className="primary" style={{ marginLeft: 'auto' }} onClick={() => setExportPath(null)}>
               知道了
+            </button>
+          </div>
+        </Sheet>
+      )}
+      {pendingImport && (
+        <Sheet title="工程已存在" onClose={() => setPendingImport(null)}>
+          <p className="muted" style={{ marginTop: 0 }}>
+            本机已有同 ID 工程「{pendingImport.existing.name}」（更新于 {formatProjectDate(pendingImport.existing.updatedAt)}）。
+          </p>
+          <p className="muted">
+            导入文件「{pendingImport.project.name}」（更新于 {formatProjectDate(pendingImport.project.updatedAt)}）会覆盖本地版本，覆盖后无法撤销。
+          </p>
+          <div className="row" style={{ borderBottom: 0 }}>
+            <button className="chipbtn" onClick={() => setPendingImport(null)}>
+              取消
+            </button>
+            <button
+              className="chipbtn danger"
+              style={{ marginLeft: 'auto' }}
+              onClick={() => {
+                const target = pendingImport.project;
+                importFullProject(target);
+                setPendingImport(null);
+                showToast('已覆盖本地工程');
+              }}
+            >
+              覆盖并导入
             </button>
           </div>
         </Sheet>

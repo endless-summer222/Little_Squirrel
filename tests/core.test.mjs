@@ -36,6 +36,9 @@ before(async () => {
     projectFile: '/src/core/projectFile.ts',
     frames: '/src/core/frames.ts',
     spritesheet: '/src/core/spritesheet.ts',
+    dates: '/src/core/dates.ts',
+    perfectPixel: '/src/core/perfectPixel.ts',
+    i18n: '/src/core/i18n.ts',
   };
   for (const [name, path] of Object.entries(paths)) {
     mod[name] = await server.ssrLoadModule(path);
@@ -56,6 +59,7 @@ test('limits: 文档中的硬限制由常量与钳制函数统一执行', () => 
   assert.equal(PALETTE_MAX, 64);
   assert.equal(NAME_MAX, 65);
   assert.deepEqual([...EXPORT_SCALES], [1, 4]);
+  assert.equal(mod.limits.OVERLAY_MAX_DATA_URL, 1_500_000);
 
   const c = mod.limits.clampCanvasSize;
   assert.equal(c(0), 1);
@@ -139,6 +143,22 @@ test('pixels: 方形笔刷按轴环绕，关闭环绕时裁掉越界像素', () 
   assert.equal(skip[11], 255);
 });
 
+test('pixels: 透明锁保留原 alpha，不改变透明像素且橡皮无效果', () => {
+  const { strokeLine } = mod.pixels;
+  const buf = new Uint8ClampedArray(8);
+  buf.set([10, 20, 30, 128, 0, 0, 0, 0]);
+  strokeLine(buf, 2, 1, 0, 0, 1, 0, 1, { r: 200, g: 100, b: 50, a: 255 }, null, false, true);
+  assert.deepEqual(Array.from(buf.slice(0, 4)), [200, 100, 50, 128]);
+  assert.deepEqual(Array.from(buf.slice(4, 8)), [0, 0, 0, 0]);
+
+  const before = Array.from(buf);
+  strokeLine(buf, 2, 1, 0, 0, 0, 0, 1, { r: 0, g: 0, b: 0, a: 0 }, null, false, true);
+  assert.deepEqual(Array.from(buf), before);
+
+  strokeLine(buf, 2, 1, 0, 0, 0, 0, 1, { r: 1, g: 2, b: 3, a: 60 }, null, false, true);
+  assert.deepEqual(Array.from(buf.slice(0, 4)), [1, 2, 3, 128]);
+});
+
 test('selection: 矩形/椭圆/布尔/形态学与羽化范围', () => {
   const s = mod.selection;
   const rect = s.rectMask(6, 6, { x: 1, y: 1, w: 2, h: 3 });
@@ -165,6 +185,7 @@ test('selection: 矩形/椭圆/布尔/形态学与羽化范围', () => {
   assert.equal(soft.length, 25);
   assert.ok(soft.every((v) => v >= 0 && v <= 255));
   assert.ok(soft[12] > 0);
+  assert.deepEqual(Array.from(s.weightMask(new Uint8Array([0, 1, 5, 255]))), [0, 255, 5, 255]);
 });
 
 test('magic wand: 容差单调、连续/全局、平移与 X 环绕', () => {
@@ -600,4 +621,131 @@ test('spritesheet: 打包精灵表行列顺序、透明尾格与切分往返一�
   assert.throws(() => packSpriteSheet([makeFrame(1, 0, 0)], 1, 1, 2), /列数/);
   assert.throws(() => packSpriteSheet([makeFrame(1, 0, 0)], 1, 1, 0), /列数/);
   assert.throws(() => packSpriteSheet([new Uint8ClampedArray(3)], 1, 1, 1), /像素长度/);
+});
+
+test('dates: 完整时间戳排序与本地日期显示', () => {
+  const d = mod.dates;
+  assert.match(d.nowTimestamp(), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+  assert.ok(
+    d.timestampMs('2026-12-21T01:00:00.000Z') > d.timestampMs('2026-12-21T00:00:00.000Z'),
+  );
+  assert.equal(d.formatProjectDate('2026-12-21'), '2026-12-21');
+  const local = new Date(2026, 11, 21, 0, 30, 0);
+  assert.equal(d.formatProjectDate(local.toISOString()), '2026-12-21');
+});
+
+test('perfectPixel: 手动网格接近像素数时不产生零宽格子或透明行列', () => {
+  const pp = mod.perfectPixel.perfectPixel;
+  const w = 8;
+  const h = 8;
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let i = 0; i < w * h; i += 1) {
+    data[i * 4] = i * 3;
+    data[i * 4 + 1] = i * 5;
+    data[i * 4 + 2] = i * 7;
+    data[i * 4 + 3] = 255;
+  }
+  const full = pp(data, w, h, { gridSize: { w: 8, h: 8 }, sample: 'median' });
+  assert.ok(full);
+  assert.equal(full.width, 8);
+  assert.equal(full.height, 8);
+  assert.deepEqual(Array.from(full.pixels), Array.from(data));
+
+  const odd = pp(data, w, h, { gridSize: { w: 7, h: 8 }, sample: 'median' });
+  assert.ok(odd);
+  assert.equal(odd.width, 7);
+  assert.equal(odd.height, 8);
+  for (let i = 3; i < odd.pixels.length; i += 4) assert.equal(odd.pixels[i], 255);
+});
+
+test('projectFile: 校验字段类型、图层/帧 id 唯一，并提供安全默认值', () => {
+  const pf = mod.projectFile;
+  const f = mod.frames;
+  const makeLayer = (id) => ({
+    id,
+    name: id,
+    visible: true,
+    locked: false,
+    opacity: 1,
+    blend: 'normal',
+    pixels: new Uint8ClampedArray([1, 2, 3, 255]),
+  });
+  const frame1 = f.createFrame(1, 1, [makeLayer('l1')]);
+  const frame2 = f.createFrame(1, 1, [makeLayer('l2')]);
+  const project = {
+    id: 'pf',
+    name: '动画',
+    kind: 'file',
+    width: 1,
+    height: 1,
+    updatedAt: '2026-12-21T00:00:00.000Z',
+    folderId: null,
+    frames: [frame1, frame2],
+    activeFrameId: frame1.id,
+    fps: 10,
+    palette: ['#FFFFFF'],
+    order: 1,
+  };
+  const text = pf.serializeProject(project);
+  const raw = JSON.parse(text);
+  assert.equal('layers' in raw.project, false, '多帧工程不应重复写顶层 layers 镜像');
+
+  const minimal = JSON.parse(text);
+  delete minimal.project.name;
+  delete minimal.project.updatedAt;
+  delete minimal.project.kind;
+  delete minimal.project.palette;
+  delete minimal.project.folderId;
+  delete minimal.project.order;
+  const back = pf.parseProject(JSON.stringify(minimal));
+  assert.equal(back.name, '未命名工程');
+  assert.equal(back.kind, 'file');
+  assert.equal(back.folderId, null);
+  assert.deepEqual(back.palette, []);
+  assert.ok(Number.isFinite(Date.parse(back.updatedAt)));
+  assert.equal(back.frames.length, 2);
+
+  const bad = (mutate, pattern) => {
+    const data = JSON.parse(text);
+    mutate(data);
+    assert.throws(() => pf.parseProject(JSON.stringify(data)), pattern);
+  };
+  bad((d) => { d.project.id = ''; }, /id/);
+  bad((d) => { d.project.name = 123; }, /name/);
+  bad((d) => { d.project.kind = 'other'; }, /kind/);
+  bad((d) => { d.project.updatedAt = 'not-a-date'; }, /updatedAt/);
+  bad((d) => { d.project.palette = [1]; }, /palette/);
+  bad((d) => { d.project.order = '1'; }, /order/);
+  bad((d) => { d.project.folderId = 9; }, /folderId/);
+  bad((d) => { d.project.frames[1].id = d.project.frames[0].id; }, /帧 id 重复/);
+  bad((d) => { d.project.frames[1].layers[0].id = d.project.frames[0].layers[0].id; }, /图层 id 重复/);
+  bad((d) => { d.project.frames[0].layers[0].groupId = 9; }, /groupId/);
+  bad((d) => { d.project.frames[0].layers[0].groupId = 'missing'; }, /不存在的分组/);
+  bad((d) => { d.project.groups = {}; }, /groups/);
+  bad((d) => {
+    d.project.frames[0].groups = [{ id: 'g1' }, { id: 'g1' }];
+  }, /分组 id 重复/);
+});
+
+test('i18n: 英文界面覆盖设置估算、删除确认、toast 与图层复合词', () => {
+  const t = mod.i18n.translateText;
+  assert.equal(t('计算中…'), 'Calculating…');
+  assert.equal(t('未知'), 'Unknown');
+  assert.equal(t('确定删除「'), 'Delete "');
+  assert.equal(t('」吗？'), '"?');
+  assert.equal(t('工程已存在'), 'Project already exists');
+  assert.equal(t('已导入 3 帧（64×64，已对齐画布）'), 'Imported 3 frames (64×64, canvas aligned)');
+  assert.equal(t('已切分并导入 2 帧（32×32）'), 'Split & imported 2 frames (32×32)');
+  assert.equal(t('当前色 #FFFFFF · 色板 2/64'), 'Current color #FFFFFF · Palette 2/64');
+  assert.equal(t('画布已改为 128×64'), 'Canvas resized to 128×64');
+  assert.equal(t('图层 A 副本'), 'Layer A copy');
+  assert.equal(t('图层 A 不透明度'), 'Layer A opacity');
+  assert.equal(t('第 3 帧'), 'Frame 3');
+  assert.equal(t('删除 #FFFFFF'), 'Delete #FFFFFF');
+  assert.equal(t('图层 2'), 'Layer 2');
+  assert.equal(t('已导出工程：Documents/test.uvproj'), 'Project exported: Documents/test.uvproj');
+  assert.equal(
+    t('参考底图过大（超过 1.5MB），请压缩或缩小图片后再试'),
+    'Reference image is too large (over 1.5 MB). Compress or shrink it and try again.',
+  );
 });

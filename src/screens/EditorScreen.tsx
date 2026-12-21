@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { useApp } from '../state/useApp';
+import { setEditorFlush, useApp } from '../state/useApp';
+import { TextureView } from '../components/TextureView';
 import {
   CanvasStage,
   type SelectShape,
@@ -43,8 +44,8 @@ import {
   BRUSH,
   CANVAS,
   FPS,
+  OVERLAY_MAX_DATA_URL,
   PALETTE_MAX,
-  clampBrushSize,
   clampFps,
   clampName,
   clampZoom,
@@ -115,6 +116,88 @@ const TOOLS: ToolDef[] = [
   { id: 'shade', label: '明度', icon: <Bulb /> },
 ];
 
+function FrameThumb({
+  frame,
+  width,
+  height,
+  bgColor,
+  tick,
+}: {
+  frame: Frame;
+  width: number;
+  height: number;
+  bgColor?: string | null;
+  tick?: number;
+}) {
+  const pixels = useMemo(
+    () => compositeLayers(frame.layers, width, height, bgColor),
+    [frame.layers, width, height, bgColor, tick],
+  );
+  return <TextureView pixels={pixels} width={width} height={height} />;
+}
+
+function NumberInput({
+  value,
+  min,
+  max,
+  onCommit,
+  className,
+  ariaLabel,
+  disabled,
+}: {
+  value: number;
+  min: number;
+  max: number;
+  onCommit: (value: number) => void;
+  className?: string;
+  ariaLabel: string;
+  disabled?: boolean;
+}) {
+  const [text, setText] = useState(String(value));
+  const focused = useRef(false);
+
+  useEffect(() => {
+    if (!focused.current) setText(String(value));
+  }, [value]);
+
+  const commit = () => {
+    focused.current = false;
+    const raw = text.trim();
+    const parsed = Number(raw);
+    if (!raw || !Number.isFinite(parsed)) {
+      setText(String(value));
+      return;
+    }
+    const next = Math.min(max, Math.max(min, Math.round(parsed)));
+    setText(String(next));
+    if (next !== value) onCommit(next);
+  };
+
+  return (
+    <input
+      type="number"
+      inputMode="numeric"
+      className={className}
+      min={min}
+      max={max}
+      value={text}
+      disabled={disabled}
+      aria-label={ariaLabel}
+      onFocus={() => {
+        focused.current = true;
+      }}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.currentTarget.blur();
+        }
+      }}
+    />
+  );
+}
+
 interface LayerSnap {
   kind: 'layer';
   id: string;
@@ -167,6 +250,8 @@ function DropMenu({
 }
 
 interface Floating {
+  /** 内容是从哪一层摘出来的：确认/取消都写回它，而不是当前选中的图层 */
+  layerId: string;
   pixels: Uint8ClampedArray;
   origPixels: Uint8ClampedArray;
   mask: Uint8Array;
@@ -177,6 +262,9 @@ interface Floating {
   h: number;
   ox: number;
   oy: number;
+  /** 取消浮动时要撤回的临时快照，以及它清空前的重做栈 */
+  undoEntry: LayerSnap;
+  redoBefore: Snap[];
 }
 
 interface TransformData {
@@ -189,6 +277,9 @@ interface TransformData {
   bend: number;
   /** 相对 (bx, by) 的角点，始终吸附在整像素边界上 */
   corners: [Pt, Pt, Pt, Pt];
+  /** 取消变换时要撤回的临时快照，以及它清空前的重做栈 */
+  undoEntry: LayerSnap;
+  redoBefore: Snap[];
 }
 
 function cloneLayers(layers: Layer[]): Layer[] {
@@ -235,6 +326,7 @@ export function EditorScreen() {
   const [frameFps, setFrameFps] = useState(() => clampFps(project?.fps ?? FPS.fallback));
   const [onion, setOnion] = useState<OnionSettings>(() => normalizeOnion(project?.onion));
   const [playing, setPlaying] = useState(false);
+  const [framePanelOpen, setFramePanelOpen] = useState(false);
   const active = activeLayer(layers, activeId);
   const activeIndex = Math.max(0, layers.findIndex((l) => l.id === active?.id));
 
@@ -249,6 +341,10 @@ export function EditorScreen() {
   const overlayImg = useRef<HTMLImageElement | null>(null);
   const layersRef = useRef(layers);
   layersRef.current = layers;
+  const activeIdRef = useRef(activeId);
+  activeIdRef.current = activeId;
+  const groupsRef = useRef(groups);
+  groupsRef.current = groups;
 
   /** 把当前编辑中的图层写回当前帧（只更新 ref，不触发每笔重绘时重建帧列表） */
   const commitCurrentRef = (
@@ -307,6 +403,20 @@ export function EditorScreen() {
     return out;
   }, [frames, activeFrameId, onion, playing, width, height]);
 
+  const displayFrames = useMemo(
+    () =>
+      frames.map((frame) =>
+        frame.id === activeFrameId
+          ? { ...frame, layers, activeLayerId: activeId, groups }
+          : frame,
+      ),
+    [frames, activeFrameId, layers, activeId, groups],
+  );
+  const activeFrameIndex = Math.max(
+    0,
+    frames.findIndex((frame) => frame.id === activeFrameId),
+  );
+
   const [tool, setTool] = useState<ToolId>('pencil');
   const [hand, setHand] = useState(false);
   const [dropSize, setDropSize] = useState(1);
@@ -318,7 +428,13 @@ export function EditorScreen() {
   const transformRef = useRef<TransformData | null>(null);
   const transformCanvas = useRef<HTMLCanvasElement | null>(null);
   const transformRect = useRef<Rect | null>(null);
-  const transformOriginal = useRef<{ pixels: Uint8ClampedArray; mask: Uint8Array } | null>(null);
+  const transformOriginal = useRef<{
+    layerId: string;
+    pixels: Uint8ClampedArray;
+    mask: Uint8Array;
+    undoEntry: LayerSnap;
+    redoBefore: Snap[];
+  } | null>(null);
   const transformMoveAcc = useRef({ x: 0, y: 0 });
   const [bucketAll, setBucketAll] = useState(false);
   const handTimer = useRef(0);
@@ -334,6 +450,8 @@ export function EditorScreen() {
   const [vp, setVp] = useState({ w: 0, h: 0 });
   const strokeActive = useRef(false);
   const [version, setVersion] = useState(0);
+  // 播放只驱动画布重绘，不参与自动保存防抖，避免播放帧把保存一直往后推
+  const [renderTick, setRenderTick] = useState(0);
 
   useEffect(() => {
     setMaskEditing(false);
@@ -631,7 +749,7 @@ export function EditorScreen() {
   }, [width, height]);
 
   useEffect(() => {
-    if (!overlay?.dataUrl || overlay.dataUrl.length > 1_500_000) {
+    if (!overlay?.dataUrl) {
       overlayImg.current = null;
       rebuild(layersRef.current);
       return;
@@ -665,7 +783,7 @@ export function EditorScreen() {
 
   const restore = (snap: Snap) => {
     if (snap.kind === 'layer') {
-      const current = layers.map((l) =>
+      const current = layersRef.current.map((l) =>
         l.id === snap.id
           ? {
               ...l,
@@ -674,12 +792,15 @@ export function EditorScreen() {
             }
           : l,
       );
+      layersRef.current = current;
       setLayers(current);
-      if (snap.id === activeId && !snap.mask) setMaskEditing(false);
+      if (snap.id === activeIdRef.current && !snap.mask) setMaskEditing(false);
       rebuild(current);
       return;
     }
     const next = cloneLayers(snap.layers);
+    layersRef.current = next;
+    activeIdRef.current = snap.activeId;
     setLayers(next);
     setActiveId(snap.activeId);
     rebuild(next);
@@ -687,7 +808,7 @@ export function EditorScreen() {
 
   const currentSnap = (snap: Snap): Snap => {
     if (snap.kind === 'layer') {
-      const l = layers.find((x) => x.id === snap.id);
+      const l = layersRef.current.find((x) => x.id === snap.id);
       return {
         kind: 'layer',
         id: snap.id,
@@ -695,16 +816,12 @@ export function EditorScreen() {
         mask: l?.mask ? cloneBuffer(l.mask) : null,
       };
     }
-    return { kind: 'doc', layers: cloneLayers(layers), activeId };
+    return { kind: 'doc', layers: cloneLayers(layersRef.current), activeId: activeIdRef.current };
   };
 
   const undo = () => {
     if (transformRef.current) cancelTransform();
-    if (floatingRef.current) {
-      setFloating(null);
-      floatingRef.current = null;
-      syncFloatCanvas(null);
-    }
+    if (floatingRef.current) cancelFloating();
     const snap = undoRef.current.pop();
     if (!snap) return;
     redoRef.current.push(currentSnap(snap));
@@ -714,11 +831,7 @@ export function EditorScreen() {
 
   const redo = () => {
     if (transformRef.current) cancelTransform();
-    if (floatingRef.current) {
-      setFloating(null);
-      floatingRef.current = null;
-      syncFloatCanvas(null);
-    }
+    if (floatingRef.current) cancelFloating();
     const snap = redoRef.current.pop();
     if (!snap) return;
     undoRef.current.push(currentSnap(snap));
@@ -809,14 +922,16 @@ export function EditorScreen() {
   }, [tool]);
 
   useEffect(() => {
-    if (!project || playing) return;
+    if (!project) return;
     const t = window.setTimeout(() => {
+      // 变换/浮动选区未落定时图层处于「内容已被摘走」的中间态，此时落盘会永久丢内容
+      if (transformRef.current || floatingRef.current) return;
       const nextFrames = commitCurrentRef(layers, activeId, groups);
       updateProjectFrames(project.id, nextFrames, activeFrameIdRef.current, { fps: frameFps, onion });
     }, 1200);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [layers, activeId, groups, activeFrameId, frameFps, onion, version, playing]);
+  }, [layers, activeId, groups, activeFrameId, frameFps, onion, version]);
 
   useEffect(() => {
     bgColorRef.current = bgColor;
@@ -839,8 +954,8 @@ export function EditorScreen() {
   }, [color, alpha]);
 
   const saveAndClose = () => {
-    // 变换未落定时不能把「已摘掉选区内容」的中间态写盘
-    if (transformRef.current) cancelTransform();
+    // 变换/浮动选区未落定时不能把「已摘掉选区内容」的中间态写盘
+    settleForPersist();
     const nextFrames = commitCurrentRef(layers, active.id, groups);
     persistFrames(nextFrames, activeFrameIdRef.current);
     closeProject();
@@ -850,6 +965,7 @@ export function EditorScreen() {
   const exportProjectFrames = async (scale: number) => {
     if (!project) return;
     try {
+      settleForPersist();
       const nextFrames = commitCurrentRef(layers, active.id, groups);
       persistFrames(nextFrames, activeFrameIdRef.current);
       const snapshot = {
@@ -872,6 +988,7 @@ export function EditorScreen() {
   const exportProjectSpriteSheet = async (scale: number, columns: number) => {
     if (!project) return;
     try {
+      settleForPersist();
       const nextFrames = commitCurrentRef(layers, active.id, groups);
       persistFrames(nextFrames, activeFrameIdRef.current);
       const snapshot = {
@@ -996,8 +1113,8 @@ export function EditorScreen() {
   };
 
   const applyResize = (nw: number, nh: number, mode: 'canvas' | 'image', anchor: string) => {
-    // 先把变换收掉，否则 resize 会基于「已摘掉选区内容」的图层重算
-    if (transformRef.current) cancelTransform();
+    // 先把变换/浮动选区收掉，否则 resize 会基于「已摘掉选区内容」的图层重算
+    settleForPersist();
     commitCurrentRef();
     const resampleLayers = (list: Layer[]) =>
       list.map((l) => ({
@@ -1366,27 +1483,52 @@ export function EditorScreen() {
     }
   };
 
-  const pushLayerSnap = () => {
-    if (!active) return;
-    undoRef.current.push({
+  const pushLayerSnap = (): { entry: LayerSnap; redoBefore: Snap[] } | null => {
+    if (!active) return null;
+    const redoBefore = redoRef.current;
+    const entry: LayerSnap = {
       kind: 'layer',
       id: active.id,
       pixels: cloneBuffer(active.pixels),
       mask: active.mask ? cloneBuffer(active.mask) : null,
-    });
+    };
+    undoRef.current.push(entry);
     trimUndo();
     redoRef.current = [];
     syncHist();
+    return { entry, redoBefore };
+  };
+
+  /** 会写入当前图层像素的操作统一检查：锁定图层与蒙版编辑状态下拒绝修改 */
+  const blockPixelEdit = (): boolean => {
+    if (!active) return true;
+    if (active.locked) {
+      showToast('当前图层已锁定');
+      return true;
+    }
+    if (maskEditing) {
+      showToast('蒙版编辑中，请先退出蒙版编辑');
+      return true;
+    }
+    return false;
+  };
+
+  const blockAlphaEdit = (): boolean => {
+    if (!active?.alphaLock) return false;
+    showToast('透明锁已开启，无法修改透明区域');
+    return true;
   };
 
   const onMoveStart = () => {
     if (!active || !selection) return;
+    if (blockPixelEdit()) return;
     if (floatingRef.current) {
       moveOrigMask.current = selection.mask.slice();
       moveDelta.current = { x: 0, y: 0 };
       setSelOffset({ x: 0, y: 0 });
       return;
     }
+    if (blockAlphaEdit()) return;
     pushLayerSnap();
     moveOrigMask.current = selection.mask.slice();
     moveDelta.current = { x: 0, y: 0 };
@@ -1454,6 +1596,7 @@ export function EditorScreen() {
 
   const copySelection = (cut: boolean) => {
     if (!active || !selection) return;
+    if (cut && (blockPixelEdit() || blockAlphaEdit())) return;
     const b = selection.bounds;
     const content = { x: b.x, y: b.y, w: b.w, h: b.h, pixels: extractMasked(b.x, b.y, b.w, b.h, selection.mask) };
     setClipboard(content);
@@ -1494,7 +1637,8 @@ export function EditorScreen() {
   const pasteSelection = () => {
     if (!clipboard) return;
     pushDoc();
-    const layer = createLayer(width, height, '粘贴图层', cloneBuffer(clipboard.pixels));
+    // 必须是整幅画布缓冲：只有选区大小的缓冲会让 new ImageData 直接抛 IndexSizeError
+    const layer = createLayer(width, height, '粘贴图层');
     // 放到画布内的居中位置
     const nx = Math.max(0, Math.min(width - clipboard.w, Math.round((width - clipboard.w) / 2)));
     const ny = Math.max(0, Math.min(height - clipboard.h, Math.round((height - clipboard.h) / 2)));
@@ -1537,6 +1681,7 @@ export function EditorScreen() {
 
   const transformSelection = (kind: 'flipH' | 'flipV') => {
     if (!active || !selection) return;
+    if (blockPixelEdit() || blockAlphaEdit()) return;
     pushLayerSnap();
     const b = selection.bounds;
     const src = extractMasked(b.x, b.y, b.w, b.h, selection.mask);
@@ -1572,6 +1717,7 @@ export function EditorScreen() {
 
   const rotateSelection = (clockwise: boolean) => {
     if (!active || !selection) return;
+    if (blockPixelEdit() || blockAlphaEdit()) return;
     pushLayerSnap();
     const b = selection.bounds;
     const src = extractMasked(b.x, b.y, b.w, b.h, selection.mask);
@@ -1682,15 +1828,20 @@ export function EditorScreen() {
   };
 
   const openTransform = () => {
-    if (!active || !selection || active.locked || maskEditing) return;
+    if (!active || !selection) return;
+    if (blockPixelEdit() || blockAlphaEdit()) return;
     if (transformRef.current) return;
     if (floatingRef.current) confirmFloating();
     const b = selection.bounds;
     const pixels = extractMasked(b.x, b.y, b.w, b.h, selection.mask);
-    pushLayerSnap();
+    const undoInfo = pushLayerSnap();
+    if (!undoInfo) return;
     transformOriginal.current = {
+      layerId: active.id,
       pixels: cloneBuffer(active.pixels),
       mask: selection.mask.slice(),
+      undoEntry: undoInfo.entry,
+      redoBefore: undoInfo.redoBefore,
     };
     // 选区内容先从图层里摘出来，画布上只画实时预览，避免原图和预览叠成两层
     clearMaskPixels(active.pixels, selection.mask);
@@ -1710,6 +1861,8 @@ export function EditorScreen() {
         { x: b.w, y: b.h },
         { x: 0, y: b.h },
       ]),
+      undoEntry: undoInfo.entry,
+      redoBefore: undoInfo.redoBefore,
     };
     transformRef.current = next;
     setTransformData(next);
@@ -1723,12 +1876,19 @@ export function EditorScreen() {
     if (!transformRef.current) return;
     const orig = transformOriginal.current;
     clearTransform();
-    if (active && orig) {
-      active.pixels.set(orig.pixels);
+    // 变换期间可能已经切到别的图层，原始像素要还回摘出内容的那一层
+    const target = orig ? layersRef.current.find((l) => l.id === orig.layerId) ?? active : active;
+    if (target && orig) {
+      target.pixels.set(orig.pixels);
       const sel = makeSelection(orig.mask.slice(), width, height);
       setSelection(sel.bounds.w ? sel : null);
       setSelPath(sel.bounds.w ? selectionPath(orig.mask, width, height) : null);
-      paintLayerCanvas(active);
+      paintLayerCanvas(target);
+    }
+    if (orig && undoRef.current[undoRef.current.length - 1] === orig.undoEntry) {
+      undoRef.current.pop();
+      redoRef.current = orig.redoBefore;
+      syncHist();
     }
     recomposite(fullRect(width, height), layers);
     setVersion((v) => v + 1);
@@ -1736,7 +1896,11 @@ export function EditorScreen() {
 
   const applyTransform = () => {
     const data = transformRef.current;
-    if (!active || !data) return;
+    if (!data) return;
+    // clearTransform 会把 transformOriginal 清空，先取出来源图层
+    const orig = transformOriginal.current;
+    const target = (orig ? layersRef.current.find((l) => l.id === orig.layerId) : undefined) ?? active;
+    if (!target) return;
     const result = warpContent(
       data.pixels,
       data.w,
@@ -1746,7 +1910,7 @@ export function EditorScreen() {
     );
     const ox = data.bx + result.originX;
     const oy = data.by + result.originY;
-    blitContent(active.pixels, {
+    blitContent(target.pixels, {
       x: ox,
       y: oy,
       w: result.width,
@@ -1765,22 +1929,31 @@ export function EditorScreen() {
       setSelection(null);
       setSelPath(null);
     }
-    paintLayerCanvas(active);
+    paintLayerCanvas(target);
     recomposite(fullRect(width, height), layers);
     setVersion((v) => v + 1);
   };
   const selFill = () => {
     if (!active || !selection) return;
+    if (blockPixelEdit()) return;
     pushLayerSnap();
     const mask = selection.mask;
     const c = { ...parseHex(color), a: alpha };
+    const alphaLocked = !!active.alphaLock;
     for (let i = 0; i < mask.length; i += 1) {
       if (!mask[i]) continue;
       const p = i * 4;
-      active.pixels[p] = c.r;
-      active.pixels[p + 1] = c.g;
-      active.pixels[p + 2] = c.b;
-      active.pixels[p + 3] = c.a;
+      if (alphaLocked) {
+        if (active.pixels[p + 3] === 0 || c.a === 0) continue;
+        active.pixels[p] = c.r;
+        active.pixels[p + 1] = c.g;
+        active.pixels[p + 2] = c.b;
+      } else {
+        active.pixels[p] = c.r;
+        active.pixels[p + 1] = c.g;
+        active.pixels[p + 2] = c.b;
+        active.pixels[p + 3] = c.a;
+      }
     }
     paintLayerCanvas(active);
     recomposite(fullRect(width, height), layers);
@@ -1788,6 +1961,7 @@ export function EditorScreen() {
   };
   const selClearPixels = () => {
     if (!active || !selection) return;
+    if (blockPixelEdit() || blockAlphaEdit()) return;
     pushLayerSnap();
     clearMaskPixels(active.pixels, selection.mask);
     paintLayerCanvas(active);
@@ -1797,6 +1971,7 @@ export function EditorScreen() {
 
   const adjustSelectionHSL = (dL: number, dS: number) => {
     if (!active || !selection) return;
+    if (blockPixelEdit()) return;
     pushLayerSnap();
     const mask = selection.mask;
     for (let i = 0; i < mask.length; i += 1) {
@@ -1833,7 +2008,9 @@ export function EditorScreen() {
 
   const cutToFloating = () => {
     if (!active || !selection) return;
-    pushLayerSnap();
+    if (blockPixelEdit() || blockAlphaEdit()) return;
+    const undoInfo = pushLayerSnap();
+    if (!undoInfo) return;
     const b = selection.bounds;
     const pixels = new Uint8ClampedArray(b.w * b.h * 4);
     const local = new Uint8Array(b.w * b.h);
@@ -1852,6 +2029,7 @@ export function EditorScreen() {
     }
     clearMaskPixels(active.pixels, selection.mask);
     const f: Floating = {
+      layerId: active.id,
       pixels,
       origPixels: new Uint8ClampedArray(pixels),
       mask: local,
@@ -1862,6 +2040,8 @@ export function EditorScreen() {
       h: b.h,
       ox: b.x,
       oy: b.y,
+      undoEntry: undoInfo.entry,
+      redoBefore: undoInfo.redoBefore,
     };
     setFloating(f);
     floatingRef.current = f;
@@ -1875,42 +2055,98 @@ export function EditorScreen() {
   };
 
   const confirmFloating = () => {
-    if (!active || !floating) return;
-    blitContent(active.pixels, {
-      x: floating.x,
-      y: floating.y,
-      w: floating.w,
-      h: floating.h,
-      pixels: floating.pixels,
-    });
+    const f = floatingRef.current;
+    if (!f) return;
+    // 浮动期间可能已经切到别的图层，内容必须写回摘出它的那一层
+    const target = layersRef.current.find((l) => l.id === f.layerId) ?? active;
+    if (target) {
+      blitContent(target.pixels, {
+        x: f.x,
+        y: f.y,
+        w: f.w,
+        h: f.h,
+        pixels: f.pixels,
+      });
+      paintLayerCanvas(target);
+    }
     setFloating(null);
     floatingRef.current = null;
     syncFloatCanvas(null);
-    paintLayerCanvas(active);
     recomposite(fullRect(width, height), layers);
     setVersion((v) => v + 1);
     showToast('已放置');
   };
 
   const cancelFloating = () => {
-    if (!active || !floating) return;
-    blitContent(active.pixels, {
-      x: floating.ox,
-      y: floating.oy,
-      w: floating.w,
-      h: floating.h,
-      pixels: floating.origPixels,
-    });
+    const f = floatingRef.current;
+    if (!f) return;
+    const target = layersRef.current.find((l) => l.id === f.layerId) ?? active;
+    if (target) {
+      blitContent(target.pixels, {
+        x: f.ox,
+        y: f.oy,
+        w: f.w,
+        h: f.h,
+        pixels: f.origPixels,
+      });
+      paintLayerCanvas(target);
+    }
     setFloating(null);
     floatingRef.current = null;
     syncFloatCanvas(null);
-    const sel = makeSelection(floating.origMask.slice(), width, height);
+    const sel = makeSelection(f.origMask.slice(), width, height);
     setSelection(sel.bounds.w ? sel : null);
-    setSelPath(sel.bounds.w ? selectionPath(floating.origMask, width, height) : null);
-    paintLayerCanvas(active);
+    setSelPath(sel.bounds.w ? selectionPath(f.origMask, width, height) : null);
+    if (undoRef.current[undoRef.current.length - 1] === f.undoEntry) {
+      undoRef.current.pop();
+      redoRef.current = f.redoBefore;
+      syncHist();
+    }
     recomposite(fullRect(width, height), layers);
     setVersion((v) => v + 1);
   };
+
+  /** 落盘/导出/关画布前把未落定的状态收掉：变换回退（内容回到图层），浮动内容写回来源图层 */
+  const settleForPersist = () => {
+    if (transformRef.current) cancelTransform();
+    if (floatingRef.current) confirmFloating();
+  };
+
+  /** 离开编辑器（返回键）前立即落盘，避免未到期的自动保存定时器被卸载清掉 */
+  const flushBeforeLeave = () => {
+    if (!project) return;
+    settleForPersist();
+    persistFrames(
+      commitCurrentRef(layersRef.current, activeIdRef.current, groupsRef.current),
+      activeFrameIdRef.current,
+    );
+  };
+
+  /** 切到后台时落盘；变换/浮动选区未落定时不动，等用户回来继续 */
+  const flushIfSettled = () => {
+    if (!project || transformRef.current || floatingRef.current) return;
+    persistFrames(
+      commitCurrentRef(layersRef.current, activeIdRef.current, groupsRef.current),
+      activeFrameIdRef.current,
+    );
+  };
+
+  const flushRef = useRef(flushBeforeLeave);
+  flushRef.current = flushBeforeLeave;
+  const flushSettledRef = useRef(flushIfSettled);
+  flushSettledRef.current = flushIfSettled;
+
+  useEffect(() => {
+    setEditorFlush(() => flushRef.current());
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushSettledRef.current();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      setEditorFlush(null);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
 
   const flipFloating = (horizontal: boolean) => {
     if (!floating) return;
@@ -2063,6 +2299,7 @@ export function EditorScreen() {
     const nextFrames = [...committed];
     nextFrames.splice(index + 1, 0, frame);
     loadFrame(nextFrames, frame);
+    setFramePanelOpen(true);
   };
 
   const duplicateFrame = () => {
@@ -2095,10 +2332,29 @@ export function EditorScreen() {
     const nextFrames = framesRef.current.filter((frame) => frame.id !== activeFrameIdRef.current);
     const target = nextFrames[Math.min(index, nextFrames.length - 1)];
     if (target) loadFrame(nextFrames, target);
+    if (nextFrames.length <= 1) setFramePanelOpen(false);
+  };
+
+  const openFramePanel = () => {
+    if (playing) return;
+    // 变换/浮动选区未落定时不能把「内容已被摘走」的中间态写进帧列表
+    settleForPersist();
+    const committed = commitCurrentRef(layers, activeId, groups);
+    setFrames([...committed]);
+    setFramePanelOpen(true);
+  };
+
+  const toggleFramePanel = () => {
+    if (framePanelOpen) {
+      setFramePanelOpen(false);
+      return;
+    }
+    openFramePanel();
   };
 
   const moveFrame = (direction: -1 | 1) => {
     if (playing) return;
+    settleForPersist();
     const committed = commitCurrentRef();
     const index = committed.findIndex((frame) => frame.id === activeFrameIdRef.current);
     const to = index + direction;
@@ -2142,7 +2398,7 @@ export function EditorScreen() {
       ctx.globalCompositeOperation = 'source-over';
       ctx.putImageData(new ImageData(new Uint8ClampedArray(pixels), width, height), 0, 0);
       ctx.restore();
-      setVersion((v) => v + 1);
+      setRenderTick((v) => v + 1);
     };
     showFrame(index);
     const timer = window.setInterval(() => {
@@ -2168,7 +2424,7 @@ export function EditorScreen() {
     if (d[3] === 0) return;
     const hex = toHex({ r: d[0], g: d[1], b: d[2], a: d[3] });
     setColor(hex);
-    setAlpha(255);
+    setAlpha(d[3]);
     rememberColor(hex);
     showToast(`已取色 ${hex}`);
   };
@@ -2212,11 +2468,13 @@ export function EditorScreen() {
     }
     pushDoc();
     const below = layers[idx + 1];
-    // 模型是「上面在前」，合成顺序需要下层在前
-    const merged = compositeLayers([below, target], width, height);
+    // compositeLayers 的输入第 0 个最后绘制（最上层），所以顺序必须是 [target, below]
+    const merged = compositeLayers([target, below], width, height);
     const layer = createLayer(width, height, below.name, merged);
-    layer.opacity = below.opacity;
-    layer.blend = below.blend;
+    // 两层的不透明度与混合模式都已经烘进合并结果，新图层不能再乘一次
+    layer.opacity = 1;
+    layer.blend = 'normal';
+    layer.visible = below.visible || target.visible;
     const next = [...layers];
     next.splice(idx, 2, layer);
     applyDoc(next, layer.id);
@@ -2233,24 +2491,24 @@ export function EditorScreen() {
           <button
             className="icon-btn chev"
             aria-label="上一个图层"
-            disabled={layers.length < 2}
+            disabled={playing || layers.length < 2}
             onClick={() => {
-              if (layers.length < 2) return;
+              if (playing || layers.length < 2) return;
               setActiveId(layers[(activeIndex + 1) % layers.length].id);
             }}
           >
             <ChevronLeft size={18} />
           </button>
-          <button className="chip" onClick={() => setSheet('layers')}>
+          <button className="chip" disabled={playing} onClick={() => setSheet('layers')}>
             <LayersIcon size={16} />
             <span>{active?.name ?? '图层'}</span>
           </button>
           <button
             className="icon-btn chev"
             aria-label="下一个图层"
-            disabled={layers.length < 2}
+            disabled={playing || layers.length < 2}
             onClick={() => {
-              if (layers.length < 2) return;
+              if (playing || layers.length < 2) return;
               setActiveId(layers[(activeIndex - 1 + layers.length) % layers.length].id);
             }}
           >
@@ -2272,6 +2530,11 @@ export function EditorScreen() {
             <More size={21} />
           </button>
           <DropMenu anchorRef={moreBtnRef} open={moreMenu} onClose={() => setMoreMenu(false)} direction="down">
+            {frames.length <= 1 ? (
+              <button onClick={() => { setMoreMenu(false); addFrame(); }}>转为动画（添加帧）</button>
+            ) : (
+              <button disabled={playing} onClick={() => { setMoreMenu(false); openFramePanel(); }}>帧管理</button>
+            )}
             <button onClick={() => { setMoreMenu(false); imageImportRef.current?.click(); }}>导入图片</button>
             <button onClick={() => { setMoreMenu(false); setSheet('overlay'); }}>参考底图</button>
             <button onClick={() => { setMoreMenu(false); setSheet('effects'); }}>噪点 / 效果</button>
@@ -2294,7 +2557,7 @@ export function EditorScreen() {
             width={width}
             height={height}
             source={composite}
-            version={version}
+            version={version + renderTick}
             activePixels={active && !active.locked ? (maskEditing && active.mask ? active.mask : active.pixels) : null}
             tool={tool}
             color={maskEditing ? '#FFFFFF' : color}
@@ -2410,9 +2673,9 @@ export function EditorScreen() {
               setVp({ w: vw, h: vh });
               setPan({ x: (vw - width * zoom) / 2, y: (vh - height * zoom) / 2 });
             }}
-            onPick={(hex) => {
+            onPick={(hex, pickedAlpha) => {
               setColor(hex);
-              setAlpha(255);
+              setAlpha(pickedAlpha);
               rememberColor(hex);
               showToast(`已取色 ${hex}`);
             }}
@@ -2453,96 +2716,115 @@ export function EditorScreen() {
         </div>
       </div>
 
-      <div className="frame-bar">
-        <button
-          className={`frame-btn frame-play ${playing ? 'on' : ''}`}
-          aria-label={playing ? '暂停' : '播放'}
-          title={playing ? '暂停' : '播放'}
-          onClick={togglePlayback}
-        >
-          {playing ? '⏸' : '▶'}
-        </button>
-        <button
-          className={`frame-btn ${onion.enabled ? 'on' : ''}`}
-          aria-pressed={onion.enabled}
-          onClick={() => setOnion((prev) => ({ ...prev, enabled: !prev.enabled }))}
-        >
-          洋葱皮
-        </button>
-        <button
-          className="frame-btn"
-          aria-label="洋葱皮设置"
-          onClick={() => setSheet('onion')}
-        >
-          设置
-        </button>
-        <div className="frame-list">
-          {frames.map((frame, index) => (
+      {frames.length > 1 && (
+        <div className={`frame-dock ${framePanelOpen ? 'open' : ''}`}>
+          {framePanelOpen && (
+            <div className="frame-panel">
+              <div className="frame-thumbs" role="tablist" aria-label="帧列表">
+                {displayFrames.map((frame, index) => (
+                  <button
+                    key={frame.id}
+                    className={`frame-thumb-tab ${frame.id === activeFrameId ? 'on' : ''}`}
+                    disabled={playing}
+                    aria-label={`第 ${index + 1} 帧`}
+                    aria-pressed={frame.id === activeFrameId}
+                    title={frame.name ?? `帧 ${index + 1}`}
+                    onClick={() => switchFrame(frame.id)}
+                  >
+                    <span className="frame-thumb-box">
+                      <FrameThumb
+                        frame={frame}
+                        width={width}
+                        height={height}
+                        bgColor={bgColor}
+                        tick={version}
+                      />
+                    </span>
+                    <span className="frame-thumb-index">{index + 1}</span>
+                  </button>
+                ))}
+              </div>
+              <div className="frame-actions">
+                <button className="frame-btn" disabled={playing} onClick={addFrame} aria-label="新增帧">
+                  ＋ 新帧
+                </button>
+                <button className="frame-btn" disabled={playing} onClick={duplicateFrame} aria-label="复制帧">
+                  复制
+                </button>
+                <button
+                  className="frame-btn danger"
+                  disabled={playing || frames.length <= 1}
+                  onClick={deleteFrame}
+                  aria-label="删除帧"
+                >
+                  删除帧
+                </button>
+                <button
+                  className="frame-btn"
+                  disabled={playing || activeFrameIndex <= 0}
+                  onClick={() => moveFrame(-1)}
+                  aria-label="当前帧前移"
+                >
+                  ← 前移
+                </button>
+                <button
+                  className="frame-btn"
+                  disabled={playing || activeFrameIndex >= frames.length - 1}
+                  onClick={() => moveFrame(1)}
+                  aria-label="当前帧后移"
+                >
+                  后移 →
+                </button>
+                <label className="frame-fps">
+                  帧率
+                  <NumberInput
+                    value={frameFps}
+                    min={FPS.min}
+                    max={FPS.max}
+                    onCommit={setFrameFps}
+                    disabled={playing}
+                    ariaLabel="帧率"
+                  />
+                  fps
+                </label>
+                <button
+                  className={`frame-btn ${onion.enabled ? 'on' : ''}`}
+                  aria-pressed={onion.enabled}
+                  onClick={() => setOnion((prev) => ({ ...prev, enabled: !prev.enabled }))}
+                >
+                  洋葱皮
+                </button>
+                <button
+                  className="frame-btn"
+                  aria-label="洋葱皮设置"
+                  onClick={() => setSheet('onion')}
+                >
+                  设置
+                </button>
+              </div>
+            </div>
+          )}
+          <div className="frame-collapsed">
             <button
-              key={frame.id}
-              className={`frame-tab ${frame.id === activeFrameId ? 'on' : ''}`}
-              disabled={playing}
-              aria-label={`第 ${index + 1} 帧`}
-              title={frame.name ?? `帧 ${index + 1}`}
-              onClick={() => switchFrame(frame.id)}
+              className={`frame-play-btn ${playing ? 'on' : ''}`}
+              aria-label={playing ? '暂停' : '播放'}
+              title={playing ? '暂停' : '播放'}
+              onClick={togglePlayback}
             >
-              {index + 1}
+              {playing ? '⏸' : '▶'}
             </button>
-          ))}
+            <button
+              className="frame-summary"
+              aria-expanded={framePanelOpen}
+              aria-label="帧管理"
+              onClick={toggleFramePanel}
+            >
+              <span>帧 {activeFrameIndex + 1}/{frames.length}</span>
+              <span className={`frame-chevron ${framePanelOpen ? 'open' : ''}`}>▾</span>
+            </button>
+          </div>
         </div>
-        <button className="frame-btn" disabled={playing} onClick={addFrame} aria-label="新增帧" title="新增帧">
-          ＋
-        </button>
-        <button className="frame-btn" disabled={playing} onClick={duplicateFrame} aria-label="复制帧" title="复制帧">
-          复制
-        </button>
-        <button
-          className="frame-btn"
-          disabled={playing || frames.length <= 1}
-          onClick={deleteFrame}
-          aria-label="删除帧"
-          title="删除帧"
-        >
-          删除
-        </button>
-        <button
-          className="frame-btn"
-          disabled={playing || frames.findIndex((frame) => frame.id === activeFrameId) <= 0}
-          onClick={() => moveFrame(-1)}
-          aria-label="当前帧前移"
-          title="当前帧前移"
-        >
-          ←
-        </button>
-        <button
-          className="frame-btn"
-          disabled={
-            playing ||
-            frames.findIndex((frame) => frame.id === activeFrameId) >= frames.length - 1
-          }
-          onClick={() => moveFrame(1)}
-          aria-label="当前帧后移"
-          title="当前帧后移"
-        >
-          →
-        </button>
-        <label className="frame-fps">
-          帧率
-          <input
-            type="number"
-            min={FPS.min}
-            max={FPS.max}
-            value={frameFps}
-            disabled={playing}
-            aria-label="帧率"
-            onChange={(e) => {
-              const v = e.target.valueAsNumber;
-              if (Number.isFinite(v)) setFrameFps(clampFps(v));
-            }}
-          />
-          fps
-        </label>
-      </div>
+      )}
 
       {tool === 'select' && !transformData ? (
         <div className="sel-bar">
@@ -2751,16 +3033,13 @@ export function EditorScreen() {
               value={brush}
               onChange={(e) => setBrush(Number(e.target.value))}
             />
-            <input
-              type="number"
+            <NumberInput
               className="num-input"
+              value={brush}
               min={BRUSH.min}
               max={BRUSH.max}
-              value={brush}
-              onChange={(e) => {
-                setBrush(clampBrushSize(Number(e.target.value)));
-              }}
-              aria-label="笔刷尺寸"
+              onCommit={setBrush}
+              ariaLabel="笔刷尺寸"
             />
             <span className="muted">px</span>
             {tool === 'pencil' && (
@@ -2823,16 +3102,13 @@ export function EditorScreen() {
                 onChange={(e) => setBrush(Number(e.target.value))}
                 aria-label="明度笔刷尺寸"
               />
-              <input
-                type="number"
+              <NumberInput
                 className="num-input"
+                value={brush}
                 min={BRUSH.min}
                 max={BRUSH.max}
-                value={brush}
-                onChange={(e) => {
-                  setBrush(clampBrushSize(Number(e.target.value)));
-                }}
-                aria-label="笔刷尺寸"
+                onCommit={setBrush}
+                ariaLabel="笔刷尺寸"
               />
               <span className="pval">px</span>
             </div>
@@ -3047,6 +3323,7 @@ export function EditorScreen() {
           frameCount={frames.length}
           onExport={async (scale) => {
             try {
+              settleForPersist();
               const nextFrames = commitCurrentRef();
               persistFrames(nextFrames, activeFrameIdRef.current);
               const snapshot = {
@@ -3083,8 +3360,13 @@ export function EditorScreen() {
       )}
       {sheet === 'overlay' && (
         <OverlaySheet
+          onError={showToast}
           overlay={overlay}
           onImport={(dataUrl) => {
+            if (dataUrl.length > OVERLAY_MAX_DATA_URL) {
+              showToast('参考底图过大（超过 1.5MB），请压缩或缩小图片后再试');
+              return;
+            }
             const next = { dataUrl, opacity: 0.4, visible: true };
             setOverlay(next);
             if (project) updateProjectOverlay(project.id, next);

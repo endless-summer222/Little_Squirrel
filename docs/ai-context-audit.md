@@ -41,7 +41,7 @@ token 为粗估：CJK 字符 ≈ 1 token/字，其余字符 ≈ 4 字符/token�
 | 文档断言与代码/产物是否一致 | `scripts/audit-ai-context.mjs` | `npm run audit:context`（输出盘点、分节成本、陈旧断言） |
 | 统一验证入口 | `package.json` 的 `test` / `check:deps` / `audit:context` / `check` | `npm run check` |
 
-当前可执行验证共 **17 个 node:test 用例**（`tests/core.test.mjs` 13 个 + `tests/repo-facts.test.mjs` 4 个），`tsc --noEmit`、`vite build`、`check:deps` 均通过。
+当前可执行验证共 **22 个 node:test 用例**（`tests/core.test.mjs` 18 个 + `tests/repo-facts.test.mjs` 4 个），`tsc --noEmit`、`vite build`、`check:deps` 均通过。
 
 ## 3. 实证：文档断言 vs 代码/产物
 

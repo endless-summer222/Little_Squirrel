@@ -81,16 +81,21 @@ function refineAxis(proj: Float32Array, total: number, cells: number): number[] 
   for (let i = 1; i < cells; i += 1) {
     const nominal = i * cell;
     const radius = Math.max(1, Math.round(cell * 0.3));
-    let best = Math.round(nominal);
-    let bestScore = -1;
-    for (let d = -radius; d <= radius; d += 1) {
-      const p = Math.max(1, Math.min(total - 2, Math.round(nominal) + d));
+    // 每条边界至少比前一条大 1px，并给后面每个格子都预留至少 1px，
+    // 否则手动把行列数调到接近像素数时会出现零宽格子（中位数采样变透明）。
+    const prev = coords[coords.length - 1];
+    const minPos = prev + 1;
+    const maxPos = total - (cells - i);
+    let best = Math.min(maxPos, Math.max(minPos, Math.round(nominal)));
+    let bestScore = proj[best] ?? 0;
+    const lo = Math.max(minPos, Math.round(nominal) - radius);
+    const hi = Math.min(maxPos, Math.round(nominal) + radius);
+    for (let p = lo; p <= hi; p += 1) {
       if (proj[p] > bestScore) {
         bestScore = proj[p];
         best = p;
       }
     }
-    if (best <= coords[coords.length - 1]) best = Math.round(nominal);
     coords.push(best);
   }
   coords.push(total);
@@ -106,6 +111,7 @@ function sampleCell(
   y1: number,
   method: 'center' | 'median',
 ): [number, number, number, number] {
+  if (x1 <= x0 || y1 <= y0) return [0, 0, 0, 0];
   if (method === 'center') {
     const x = Math.min(w - 1, Math.max(0, Math.floor((x0 + x1) / 2)));
     const y = Math.max(0, Math.floor((y0 + y1) / 2));

@@ -344,3 +344,17 @@ export function featherMask(
   for (let i = 0; i < out.length; i += 1) out[i] = Math.round(src[i]);
   return out;
 }
+
+/**
+ * 把选区掩码换算成 0~255 的权重掩码。
+ * 笔刷按权重缩放 alpha：直接传二值掩码（0/1）会把选区内的笔画写成 alpha=1。
+ * 羽化过的掩码本身已经是 0~255 权重，原样保留，只把二值的 1 拉满到 255。
+ */
+export function weightMask(mask: Uint8Array): Uint8Array {
+  const out = new Uint8Array(mask.length);
+  for (let i = 0; i < mask.length; i += 1) {
+    const v = mask[i];
+    out[i] = v > 1 ? v : v ? 255 : 0;
+  }
+  return out;
+}

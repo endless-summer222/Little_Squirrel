@@ -2,7 +2,13 @@ import { createPortal } from 'react-dom';
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { converter, formatHex } from 'culori';
 import { parseHex } from '../core/pixels';
-import { CANVAS, NAME_MAX, PALETTE_MAX, clampCanvasSize } from '../core/limits';
+import {
+  CANVAS,
+  NAME_MAX,
+  OVERLAY_MAX_DATA_URL,
+  PALETTE_MAX,
+  clampCanvasSize,
+} from '../core/limits';
 import type { BlendMode, Layer, LayerGroup, OnionSettings } from '../core/types';
 import { useApp } from '../state/useApp';
 import { ColorWheel } from '../components/ColorWheel';
@@ -280,6 +286,11 @@ export function ColorSheet({
   const current = hsv(color) ?? { h: 0, s: 0, v: 1 };
   const rgb = parseHex(color);
   const [hexText, setHexText] = useState(color);
+  const hexFocused = useRef(false);
+
+  useEffect(() => {
+    if (!hexFocused.current) setHexText(color);
+  }, [color]);
 
   const setHsv = (patch: Partial<{ h: number; s: number; v: number }>) => {
     const next = {
@@ -313,7 +324,13 @@ export function ColorSheet({
 
   return (
     <Sheet title="颜色">
-      <ColorWheel color={color} onChange={onChange} />
+      <ColorWheel
+        color={color}
+        onChange={(next) => {
+          onChange(next);
+          setHexText(next);
+        }}
+      />
 
       <div className="row">
         <span
@@ -329,8 +346,12 @@ export function ColorSheet({
         <input
           className="hex"
           value={hexText}
+          onFocus={() => {
+            hexFocused.current = true;
+          }}
           onChange={(e) => setHexText(e.target.value)}
           onBlur={() => {
+            hexFocused.current = false;
             if (/^#?[0-9a-fA-F]{6}$/.test(hexText)) {
               const val = hexText.startsWith('#') ? hexText : `#${hexText}`;
               onChange(val.toUpperCase());
@@ -1277,12 +1298,14 @@ export function OverlaySheet({
   onToggle,
   onOpacity,
   onRemove,
+  onError,
 }: {
   overlay?: { dataUrl: string; opacity: number; visible: boolean };
   onImport: (dataUrl: string) => void;
   onToggle: () => void;
   onOpacity: (v: number) => void;
   onRemove: () => void;
+  onError?: (message: string) => void;
 }) {
   return (
     <Sheet title="参考底图">
@@ -1357,7 +1380,12 @@ export function OverlaySheet({
               const ctx = cv.getContext('2d');
               if (ctx) {
                 ctx.drawImage(img, 0, 0, w, h);
-                onImport(cv.toDataURL('image/png'));
+                const dataUrl = cv.toDataURL('image/png');
+                if (dataUrl.length > OVERLAY_MAX_DATA_URL) {
+                  onError?.('参考底图过大（超过 1.5MB），请压缩或缩小图片后再试');
+                } else {
+                  onImport(dataUrl);
+                }
               }
               URL.revokeObjectURL(url);
             };

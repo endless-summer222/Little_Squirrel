@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
@@ -15,7 +16,7 @@ import {
   type RGBA,
 } from '../core/pixels';
 import type { Rect } from '../core/layers';
-import { boundsOf, magicWand, pointInSelection, type Selection } from '../core/selection';
+import { boundsOf, magicWand, pointInSelection, weightMask, type Selection } from '../core/selection';
 import { clampZoom } from '../core/limits';
 
 export type SelectShape =
@@ -46,7 +47,7 @@ interface Props {
   onPan: (p: { x: number; y: number }) => void;
   onBeginStroke: () => void;
   onDirty: (rect: Rect) => void;
-  onPick: (hex: string) => void;
+  onPick: (hex: string, alpha: number) => void;
   onViewport?: (w: number, h: number) => void;
   gridColor: string;
   gridOn: boolean;
@@ -464,6 +465,12 @@ export function CanvasStage({
     onDirty({ x: x0, y: y0, w: Math.max(0, x1 - x0), h: Math.max(0, y1 - y0) });
   };
 
+  /**
+   * 笔刷用的权重掩码：选区掩码是 0/1 二值，而 strokeLine 按 0~255 权重缩放 alpha，
+   * 直接传二值掩码会把选区内的笔画写成 alpha=1（几乎看不见）。这里统一换算成 0/255。
+   */
+  const brushMask = useMemo(() => (selection ? weightMask(selection.mask) : null), [selection]);
+
   const paintAt = (x: number, y: number) => {
     if (!activePixels) return;
     const rgba: RGBA =
@@ -479,7 +486,7 @@ export function CanvasStage({
       y,
       brush,
       rgba,
-      selection?.mask,
+      brushMask,
       pixelPerfect && brush === 1,
       alphaLock,
       { wrapX: tileX, wrapY: tileY },
@@ -567,8 +574,18 @@ export function CanvasStage({
         const idx = y * width + x;
         if (!region[idx]) continue;
         if (selection && !selection.mask[idx]) continue;
-        if (alphaLock && activePixels[idx * 4 + 3] === 0) continue;
-        setPixel(activePixels, width, height, x, y, fill);
+        if (alphaLock) {
+          const existingAlpha = activePixels[idx * 4 + 3];
+          if (existingAlpha === 0 || fill.a === 0) continue;
+          setPixel(activePixels, width, height, x, y, {
+            r: fill.r,
+            g: fill.g,
+            b: fill.b,
+            a: existingAlpha,
+          });
+        } else {
+          setPixel(activePixels, width, height, x, y, fill);
+        }
       }
     }
     onDirty(b);
@@ -617,6 +634,12 @@ export function CanvasStage({
       };
       drawing.current = false;
       last.current = null;
+      // 双指缩放/平移取消未完成的选区绘制，避免抬起一根手指时误提交
+      setShape(null);
+      if (moving.current) {
+        moving.current = null;
+        onMoveEnd();
+      }
       return;
     }
     if (pointers.current.size > 2) return;
@@ -638,7 +661,7 @@ export function CanvasStage({
           }
         });
         if (best >= 0) {
-          tfDrag.current = { kind: 'corner', index: best, lastX: sx, lastY: sy };
+          tfDrag.current = { kind: 'corner', index: best, lastX: e.clientX, lastY: e.clientY };
           return;
         }
         const px = (sx - pan.x) / zoom;
@@ -646,7 +669,8 @@ export function CanvasStage({
         const xs = transformCorners.map((p) => p.x);
         const ys = transformCorners.map((p) => p.y);
         if (px >= Math.min(...xs) && px <= Math.max(...xs) && py >= Math.min(...ys) && py <= Math.max(...ys)) {
-          tfDrag.current = { kind: 'move', index: 0, lastX: sx, lastY: sy };
+          // 与 onPointerMove 的 e.clientX/clientY 保持同一坐标系，避免第一帧混用视口相对坐标造成跳动
+          tfDrag.current = { kind: 'move', index: 0, lastX: e.clientX, lastY: e.clientY };
           return;
         }
       }
@@ -696,6 +720,7 @@ export function CanvasStage({
           b: Math.round(b / count),
           a: Math.round(a / count),
         }),
+        Math.round(a / count),
       );
       return;
     }
@@ -705,7 +730,7 @@ export function CanvasStage({
       floodFill(fillAt.x, fillAt.y);
       return;
     }
-    if (tool === 'select') {
+    if (tool === 'select' && g.max < 2) {
       if (selTool === 'polygon') {
         const t = toTexel(e.clientX, e.clientY);
         const px = Math.max(0, Math.min(width - 1, t.x));
@@ -738,6 +763,7 @@ export function CanvasStage({
       return;
     }
     if (!activePixels) return;
+    if (tool === 'eraser' && alphaLock) return;
 
     onBeginStroke();
     drawing.current = true;

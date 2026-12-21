@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { useApp } from './state/useApp';
+import { flushEditor, useApp } from './state/useApp';
 import { LibraryScreen } from './screens/LibraryScreen';
 import { EditorScreen } from './screens/EditorScreen';
 
@@ -59,8 +59,13 @@ export function App() {
     const onPop = () => {
       const st = useApp.getState();
       if (st.screen === 'editor' || st.sheet) {
-        if (st.screen === 'editor') st.closeProject();
-        else st.setSheet(null);
+        if (st.screen === 'editor') {
+          // 返回键会直接卸载编辑器，未到期的自动保存定时器随之被清掉；先让编辑器立即落盘
+          flushEditor();
+          st.closeProject();
+        } else {
+          st.setSheet(null);
+        }
         history.pushState(tag, '');
       }
     };

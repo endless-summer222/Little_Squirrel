@@ -86,7 +86,13 @@ function stamp(
       else if (py < 0 || py >= h) continue;
       const mi = py * w + px;
       if (mask && !mask[mi]) continue;
-      if (alphaLock && buf[mi * 4 + 3] === 0) continue;
+      if (alphaLock) {
+        // 透明锁：只允许给已有像素改色，保留原 alpha；透明像素与透明画笔（橡皮）都跳过
+        const existingAlpha = buf[mi * 4 + 3];
+        if (existingAlpha === 0 || c.a === 0) continue;
+        setPixel(buf, w, h, px, py, { r: c.r, g: c.g, b: c.b, a: existingAlpha });
+        continue;
+      }
       if (mask && mask[mi] < 255) {
         setPixel(buf, w, h, px, py, { ...c, a: Math.round((c.a * mask[mi]) / 255) });
       } else {

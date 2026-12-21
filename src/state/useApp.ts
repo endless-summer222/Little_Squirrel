@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type { Frame, Layer, OnionSettings, Overlay, Project } from '../core/types';
 import { createLayer } from '../core/layers';
 import { clampFps, clampName } from '../core/limits';
+import { nowTimestamp, timestampMs } from '../core/dates';
 import {
   cloneFrame,
   createFrame,
@@ -103,6 +104,21 @@ const initialProjects: Project[] = [];
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 let hydratePromise: Promise<void> | null = null;
 
+/** 编辑器注册的「离开前立即落盘」回调；返回键关闭工程前先调用，避免丢掉未到期的自动保存 */
+let editorFlush: (() => void) | null = null;
+
+export function setEditorFlush(fn: (() => void) | null) {
+  editorFlush = fn;
+}
+
+export function flushEditor() {
+  try {
+    editorFlush?.();
+  } catch {
+    // 落盘失败不应阻止关闭工程
+  }
+}
+
 const persist = (project: Project) => {
   void saveProject(project).catch(() => {
     useApp.getState().showToast('本地保存失败');
@@ -113,11 +129,16 @@ const persist = (project: Project) => {
 function normalize(p: Project & { size?: number }): Project {
   const width = p.width ?? p.size ?? 64;
   const height = p.height ?? p.size ?? 64;
-  const base: Project = { ...p, width, height };
-  // 防止超大参考图导致启动解码 OOM：历史数据里超过 4MB 的底图直接丢弃
-  if (base.overlay && base.overlay.dataUrl.length > 1_500_000) {
-    base.overlay = undefined;
-  }
+  const base: Project = {
+    ...p,
+    width,
+    height,
+    name: typeof p.name === 'string' && p.name.trim() ? p.name : '未命名工程',
+    kind: p.kind === 'folder' ? 'folder' : 'file',
+    updatedAt: typeof p.updatedAt === 'string' && p.updatedAt ? p.updatedAt : nowTimestamp(),
+    folderId: typeof p.folderId === 'string' ? p.folderId : null,
+    palette: Array.isArray(p.palette) ? p.palette : [],
+  };
   const legacyLayers =
     p.layers && p.layers.length > 0
       ? p.layers
@@ -173,12 +194,19 @@ export const useApp = create<AppState>((set, get) => ({
           await saveProjects(initialProjects);
           set({ projects: initialProjects, ready: true });
         } else {
-          const projects = kept
+          const normalized = kept
             .map((p) => {
               const n = normalize(p);
               return n.kind === 'folder' && n.folderId ? { ...n, folderId: null } : n;
-            })
-            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+            });
+          const folderIds = new Set(
+            normalized.filter((p) => p.kind === 'folder').map((p) => p.id),
+          );
+          const projects = normalized
+            .map((p) =>
+              p.folderId && !folderIds.has(p.folderId) ? { ...p, folderId: null } : p,
+            )
+            .sort((a, b) => timestampMs(b.updatedAt) - timestampMs(a.updatedAt));
           set({ projects, ready: true });
         }
       } catch {
@@ -208,7 +236,7 @@ export const useApp = create<AppState>((set, get) => ({
       kind: 'file',
       width,
       height,
-      updatedAt: new Date().toISOString().slice(0, 10),
+      updatedAt: nowTimestamp(),
       folderId,
       frames: [frame],
       activeFrameId: frame.id,
@@ -238,7 +266,7 @@ export const useApp = create<AppState>((set, get) => ({
       kind: 'file',
       width,
       height,
-      updatedAt: new Date().toISOString().slice(0, 10),
+      updatedAt: nowTimestamp(),
       folderId,
       frames: [frame],
       activeFrameId: frame.id,
@@ -268,7 +296,7 @@ export const useApp = create<AppState>((set, get) => ({
       kind: 'file',
       width,
       height,
-      updatedAt: new Date().toISOString().slice(0, 10),
+      updatedAt: nowTimestamp(),
       folderId,
       frames,
       activeFrameId: current.id,
@@ -296,7 +324,7 @@ export const useApp = create<AppState>((set, get) => ({
       kind: 'folder',
       width: 0,
       height: 0,
-      updatedAt: new Date().toISOString().slice(0, 10),
+      updatedAt: nowTimestamp(),
       folderId: null,
     };
     persist(folder);
@@ -311,7 +339,7 @@ export const useApp = create<AppState>((set, get) => ({
     set((s) => ({
       projects: s.projects.map((p) => {
         if (p.id !== id) return p;
-        updated = { ...p, name: trimmed, updatedAt: new Date().toISOString().slice(0, 10) };
+        updated = { ...p, name: trimmed, updatedAt: nowTimestamp() };
         return updated;
       }),
     }));
@@ -337,7 +365,7 @@ export const useApp = create<AppState>((set, get) => ({
         );
         updated = {
           ...synced,
-          updatedAt: new Date().toISOString().slice(0, 10),
+          updatedAt: nowTimestamp(),
         };
         return updated;
       }),
@@ -346,8 +374,15 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   importFullProject: (project) => {
-    set((s) => ({ projects: [project, ...s.projects.filter((p) => p.id !== project.id)] }));
-    persist(project);
+    const folderOk =
+      project.kind !== 'folder' &&
+      typeof project.folderId === 'string' &&
+      get().projects.some(
+        (p) => p.id === project.folderId && p.kind === 'folder' && p.id !== project.id,
+      );
+    const next: Project = { ...project, folderId: folderOk ? project.folderId : null };
+    set((s) => ({ projects: [next, ...s.projects.filter((p) => p.id !== next.id)] }));
+    persist(next);
   },
 
   updateProjectOverlay: (id, overlay) => {
@@ -388,7 +423,7 @@ export const useApp = create<AppState>((set, get) => ({
       ...src,
       id: `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       name: `${src.name} 副本`,
-      updatedAt: new Date().toISOString().slice(0, 10),
+      updatedAt: nowTimestamp(),
       frames,
       activeFrameId: current.id,
       fps: clampFps(src.fps ?? 10),
@@ -429,9 +464,9 @@ export const useApp = create<AppState>((set, get) => ({
             p.fps,
             p.onion,
           );
-          updated = { ...synced, width, height, updatedAt: new Date().toISOString().slice(0, 10) };
+          updated = { ...synced, width, height, updatedAt: nowTimestamp() };
         } else {
-          updated = { ...p, width, height, layers, updatedAt: new Date().toISOString().slice(0, 10) };
+          updated = { ...p, width, height, layers, updatedAt: nowTimestamp() };
         }
         return updated;
       }),
