@@ -16,6 +16,7 @@ import {
 } from '../core/pixels';
 import type { Rect } from '../core/layers';
 import { boundsOf, magicWand, pointInSelection, type Selection } from '../core/selection';
+import { clampZoom } from '../core/limits';
 
 export type SelectShape =
   | { kind: 'rect'; rect: Rect }
@@ -60,6 +61,7 @@ interface Props {
   onTransformMove: (dx: number, dy: number) => void;
   gestureUndo: boolean;
   gestureRedo: boolean;
+  gestureDoubleTap: boolean;
   hand: boolean;
   selection: Selection | null;
   selPath: Path2D | null;
@@ -71,6 +73,10 @@ interface Props {
   /** 沿 X / Y 轴平铺：绘制跨边界环绕，画布重复显示 */
   tileX: boolean;
   tileY: boolean;
+  /** 洋葱皮残影，只用于显示，不参与导出 */
+  onionLayers: { canvas: HTMLCanvasElement; alpha: number }[];
+  /** 播放序列帧时暂停画布编辑 */
+  playing: boolean;
   onSelectShape: (shape: SelectShape) => void;
   onMoveStart: (x: number, y: number) => void;
   onMoveDelta: (dx: number, dy: number) => void;
@@ -132,6 +138,7 @@ export function CanvasStage({
   onTransformMove,
   gestureUndo,
   gestureRedo,
+  gestureDoubleTap,
   hand,
   selection,
   selPath,
@@ -142,6 +149,8 @@ export function CanvasStage({
   bucketAll,
   tileX,
   tileY,
+  onionLayers,
+  playing,
   onSelectShape,
   onMoveStart,
   onMoveDelta,
@@ -271,6 +280,17 @@ export function CanvasStage({
       }
     }
 
+    // 洋葱皮：半透明彩色残影，只做对位参考
+    if (onionLayers.length > 0) {
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      for (const ghost of onionLayers) {
+        ctx.globalAlpha = ghost.alpha;
+        ctx.drawImage(ghost.canvas, pan.x, pan.y, iw, ih);
+      }
+      ctx.restore();
+    }
+
     // 边框
     ctx.strokeStyle = 'rgba(255,255,255,0.14)';
     ctx.lineWidth = 1;
@@ -376,7 +396,7 @@ export function CanvasStage({
       }
       ctx.globalAlpha = 1;
     }
-  }, [source, width, height, zoom, pan, viewport, selection, selPath, selTool, selOffset, shape, ants, gridColor, gridOn, gridStep, transformCorners, tileX, tileY]);
+  }, [source, width, height, zoom, pan, viewport, selection, selPath, selTool, selOffset, shape, ants, gridColor, gridOn, gridStep, transformCorners, tileX, tileY, onionLayers]);
 
   useEffect(() => {
     draw();
@@ -556,6 +576,7 @@ export function CanvasStage({
   };
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (playing) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     const g = gesture.current;
@@ -731,6 +752,7 @@ export function CanvasStage({
   };
 
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (playing) return;
     if (!pointers.current.has(e.pointerId)) return;
     if (tfDrag.current) {
       const d = tfDrag.current;
@@ -780,7 +802,7 @@ export function CanvasStage({
       const dist = Math.hypot(a.x - b.x, a.y - b.y);
       const cx = (a.x + b.x) / 2;
       const cy = (a.y + b.y) / 2;
-      const next = Math.min(64, Math.max(0.1, (pinch.current.zoom * dist) / pinch.current.dist));
+      const next = clampZoom((pinch.current.zoom * dist) / pinch.current.dist);
       const zoomed = Math.round(next * 100) / 100;
       // 缩放锚点固定在视口正中心；双指整体移动仍然平移
       const k = zoomed / pinch.current.zoom;
@@ -845,7 +867,7 @@ export function CanvasStage({
         const far = Math.hypot(e.clientX - g.lastX, e.clientY - g.lastY);
         if (now - g.lastTap < 340 && far < 28) {
           g.lastTap = 0;
-          onDoubleTap();
+          if (gestureDoubleTap) onDoubleTap();
         } else {
           g.lastTap = now;
           g.lastX = e.clientX;

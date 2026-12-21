@@ -1,22 +1,25 @@
 export type ProjectKind = 'file' | 'folder';
 
-export type BlendMode =
-  | 'normal'
-  | 'multiply'
-  | 'screen'
-  | 'overlay'
-  | 'darken'
-  | 'lighten'
-  | 'color-dodge'
-  | 'color-burn'
-  | 'hard-light'
-  | 'soft-light'
-  | 'difference'
-  | 'exclusion'
-  | 'hue'
-  | 'saturation'
-  | 'color'
-  | 'luminosity';
+export const BLEND_MODES = [
+  'normal',
+  'multiply',
+  'screen',
+  'overlay',
+  'darken',
+  'lighten',
+  'color-dodge',
+  'color-burn',
+  'hard-light',
+  'soft-light',
+  'difference',
+  'exclusion',
+  'hue',
+  'saturation',
+  'color',
+  'luminosity',
+] as const;
+
+export type BlendMode = (typeof BLEND_MODES)[number];
 
 export interface Layer {
   id: string;
@@ -41,6 +44,23 @@ export interface LayerGroup {
   parentId?: string | null;
 }
 
+export interface Frame {
+  id: string;
+  name?: string;
+  layers: Layer[];
+  groups?: LayerGroup[];
+  activeLayerId?: string;
+}
+
+export interface OnionSettings {
+  enabled: boolean;
+  before: number;
+  after: number;
+  opacity: number;
+  prevColor: string;
+  nextColor: string;
+}
+
 export interface Overlay {
   dataUrl: string;
   opacity: number;
@@ -59,6 +79,11 @@ export interface Project {
   layers?: Layer[];
   activeLayerId?: string;
   groups?: LayerGroup[];
+  /** 多帧动画：每帧拥有自己的图层、蒙版与分组；顶层 layers 仍是当前帧的兼容镜像 */
+  frames?: Frame[];
+  activeFrameId?: string;
+  fps?: number;
+  onion?: OnionSettings;
   overlay?: Overlay;
   palette?: string[];
   color?: string;

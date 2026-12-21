@@ -130,7 +130,10 @@ export function SettingsScreen({ onBack }: { onBack: () => void }) {
             </div>
             <div className="settings-row">
               <span>双击 100% / 适应</span>
-              <span className="muted">固定开启</span>
+              <Toggle
+                on={cfg.gestureDoubleTap}
+                onChange={(v) => update({ gestureDoubleTap: v })}
+              />
             </div>
             <div className="settings-row">
               <span>长按取色 + 放大镜</span>

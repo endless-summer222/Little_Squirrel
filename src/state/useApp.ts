@@ -1,6 +1,15 @@
 import { create } from 'zustand';
-import type { Layer, LayerGroup, Overlay, Project } from '../core/types';
+import type { Frame, Layer, OnionSettings, Overlay, Project } from '../core/types';
 import { createLayer } from '../core/layers';
+import { clampFps, clampName } from '../core/limits';
+import {
+  cloneFrame,
+  createFrame,
+  defaultOnion,
+  ensureFrames,
+  normalizeOnion,
+  syncLegacyProject,
+} from '../core/frames';
 import {
   deleteProjects,
   loadProjects,
@@ -23,6 +32,9 @@ export type SheetKind =
   | 'overlay'
   | 'grid'
   | 'export'
+  | 'exportFrames'
+  | 'exportSprite'
+  | 'onion'
   | 'resizeCanvas'
   | 'resizeImage'
   | null;
@@ -52,18 +64,32 @@ interface AppState {
   ) => void;
   createFolder: (name: string, folderId: string | null) => void;
   renameProject: (id: string, name: string) => void;
-  updateProjectLayers: (
+  updateProjectFrames: (
     id: string,
-    layers: Layer[],
-    activeLayerId: string,
-    groups?: LayerGroup[],
+    frames: Frame[],
+    activeFrameId: string,
+    meta?: { fps?: number; onion?: OnionSettings },
+  ) => void;
+  importSequenceProject: (
+    name: string,
+    width: number,
+    height: number,
+    frames: Frame[],
+    folderId: string | null,
   ) => void;
   updateProjectOverlay: (id: string, overlay: Overlay | undefined) => void;
   importFullProject: (project: Project) => void;
   updateProjectPalette: (id: string, palette: string[]) => void;
   updateProjectColor: (id: string, color: string, alpha: number) => void;
   updateProjectBg: (id: string, bgColor: string | null) => void;
-  resizeProject: (id: string, width: number, height: number, layers: Layer[]) => void;
+  resizeProject: (
+    id: string,
+    width: number,
+    height: number,
+    layers: Layer[],
+    frames?: Frame[],
+    activeFrameId?: string,
+  ) => void;
   moveProjectToFolder: (id: string, folderId: string | null) => void;
   reorderProjects: (ids: string[]) => void;
   duplicateProject: (id: string) => string | undefined;
@@ -92,7 +118,7 @@ function normalize(p: Project & { size?: number }): Project {
   if (base.overlay && base.overlay.dataUrl.length > 1_500_000) {
     base.overlay = undefined;
   }
-  const layers =
+  const legacyLayers =
     p.layers && p.layers.length > 0
       ? p.layers
       : [
@@ -103,11 +129,20 @@ function normalize(p: Project & { size?: number }): Project {
             p.pixels ?? new Uint8ClampedArray(width * height * 4),
           ),
         ];
-  return {
+  const withLayers: Project = {
     ...base,
-    layers,
-    activeLayerId: p.activeLayerId ?? layers[0].id,
+    layers: legacyLayers,
+    groups: p.groups ?? [],
+    activeLayerId: p.activeLayerId ?? legacyLayers[0].id,
   };
+  const frames = ensureFrames(withLayers);
+  return syncLegacyProject(
+    withLayers,
+    frames,
+    p.activeFrameId,
+    clampFps(p.fps ?? 10),
+    normalizeOnion(p.onion),
+  );
 }
 
 export const useApp = create<AppState>((set, get) => ({
@@ -166,6 +201,7 @@ export const useApp = create<AppState>((set, get) => ({
   createProject: (width, height, name, folderId) => {
     const id = `p${Date.now().toString(36)}`;
     const layer = createLayer(width, height, '图层 1');
+    const frame = createFrame(width, height, [layer], '帧 1');
     const project: Project = {
       id,
       name: name?.trim() || `未命名 ${get().projects.length + 1}`,
@@ -174,8 +210,13 @@ export const useApp = create<AppState>((set, get) => ({
       height,
       updatedAt: new Date().toISOString().slice(0, 10),
       folderId,
+      frames: [frame],
+      activeFrameId: frame.id,
+      fps: clampFps(10),
+      onion: defaultOnion(),
       layers: [layer],
       activeLayerId: layer.id,
+      groups: [],
       palette: [],
     };
     persist(project);
@@ -190,6 +231,7 @@ export const useApp = create<AppState>((set, get) => ({
   importProject: (name, width, height, pixels, folderId) => {
     const id = `p${Date.now().toString(36)}`;
     const layer = createLayer(width, height, '导入图层', pixels);
+    const frame = createFrame(width, height, [layer], '帧 1');
     const project: Project = {
       id,
       name: name.trim() || '导入的贴图',
@@ -198,8 +240,43 @@ export const useApp = create<AppState>((set, get) => ({
       height,
       updatedAt: new Date().toISOString().slice(0, 10),
       folderId,
+      frames: [frame],
+      activeFrameId: frame.id,
+      fps: clampFps(10),
+      onion: defaultOnion(),
       layers: [layer],
       activeLayerId: layer.id,
+      groups: [],
+      palette: [],
+    };
+    persist(project);
+    set((s) => ({
+      projects: [project, ...s.projects],
+      screen: 'editor',
+      activeId: id,
+      sheet: null,
+    }));
+  },
+
+  importSequenceProject: (name, width, height, frames, folderId) => {
+    if (frames.length === 0) return;
+    const id = `p${Date.now().toString(36)}`;
+    const current = frames[0];
+    const project: Project = {
+      id,
+      name: name.trim() || '序列帧',
+      kind: 'file',
+      width,
+      height,
+      updatedAt: new Date().toISOString().slice(0, 10),
+      folderId,
+      frames,
+      activeFrameId: current.id,
+      fps: clampFps(10),
+      onion: defaultOnion(),
+      layers: current.layers,
+      activeLayerId: current.activeLayerId ?? current.layers[0]?.id,
+      groups: current.groups ?? [],
       palette: [],
     };
     persist(project);
@@ -228,7 +305,7 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   renameProject: (id, name) => {
-    const trimmed = name.trim().slice(0, 65);
+    const trimmed = clampName(name);
     if (!trimmed) return;
     let updated: Project | undefined;
     set((s) => ({
@@ -241,16 +318,25 @@ export const useApp = create<AppState>((set, get) => ({
     if (updated) persist(updated);
   },
 
-  updateProjectLayers: (id, layers, activeLayerId, groups) => {
+  updateProjectFrames: (id, frames, activeFrameId, meta) => {
+    if (frames.length === 0) return;
     let updated: Project | undefined;
     set((s) => ({
       projects: s.projects.map((p) => {
         if (p.id !== id) return p;
+        const synced = syncLegacyProject(
+          {
+            ...p,
+            ...(meta?.fps !== undefined ? { fps: meta.fps } : {}),
+            ...(meta?.onion !== undefined ? { onion: meta.onion } : {}),
+          },
+          frames,
+          activeFrameId,
+          meta?.fps ?? p.fps,
+          meta?.onion ?? p.onion,
+        );
         updated = {
-          ...p,
-          layers,
-          activeLayerId,
-          groups: groups ?? p.groups,
+          ...synced,
           updatedAt: new Date().toISOString().slice(0, 10),
         };
         return updated;
@@ -291,23 +377,26 @@ export const useApp = create<AppState>((set, get) => ({
   duplicateProject: (id) => {
     const src = get().projects.find((p) => p.id === id);
     if (!src || src.kind !== 'file') return undefined;
+    const srcFrames = ensureFrames(src);
+    const frames = srcFrames.map((frame) => cloneFrame(frame, src.width, src.height));
+    const activeIndex = Math.max(
+      0,
+      srcFrames.findIndex((frame) => frame.id === (src.activeFrameId ?? srcFrames[0].id)),
+    );
+    const current = frames[activeIndex] ?? frames[0];
     const copy: Project = {
       ...src,
       id: `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       name: `${src.name} 副本`,
       updatedAt: new Date().toISOString().slice(0, 10),
-      layers: (src.layers ?? []).map((l) => ({
-        ...l,
-        id: `l_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-        pixels: new Uint8ClampedArray(l.pixels),
-        mask: l.mask ? new Uint8ClampedArray(l.mask) : undefined,
-      })),
-      groups: (src.groups ?? []).map((g) => ({ ...g })),
-      activeLayerId: undefined,
+      frames,
+      activeFrameId: current.id,
+      fps: clampFps(src.fps ?? 10),
+      onion: normalizeOnion(src.onion),
+      layers: current.layers,
+      activeLayerId: current.activeLayerId ?? current.layers[0]?.id,
+      groups: current.groups ?? [],
     };
-    if (copy.layers && copy.layers.length > 0) {
-      copy.activeLayerId = copy.layers[0].id;
-    }
     set((s) => ({ projects: [copy, ...s.projects] }));
     persist(copy);
     return copy.id;
@@ -327,12 +416,23 @@ export const useApp = create<AppState>((set, get) => ({
     changed.forEach((p) => persist(p));
   },
 
-  resizeProject: (id, width, height, layers) => {
+  resizeProject: (id, width, height, layers, frames, activeFrameId) => {
     let updated: Project | undefined;
     set((s) => ({
       projects: s.projects.map((p) => {
         if (p.id !== id) return p;
-        updated = { ...p, width, height, layers, updatedAt: new Date().toISOString().slice(0, 10) };
+        if (frames && frames.length > 0) {
+          const synced = syncLegacyProject(
+            { ...p, width, height },
+            frames,
+            activeFrameId ?? p.activeFrameId,
+            p.fps,
+            p.onion,
+          );
+          updated = { ...synced, width, height, updatedAt: new Date().toISOString().slice(0, 10) };
+        } else {
+          updated = { ...p, width, height, layers, updatedAt: new Date().toISOString().slice(0, 10) };
+        }
         return updated;
       }),
     }));

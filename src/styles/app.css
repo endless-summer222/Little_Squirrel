@@ -459,6 +459,133 @@ button {
   transform: scale(0.96);
 }
 
+.frame-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 42px;
+  padding: 0 8px;
+  background: var(--bar);
+  border-top: 1px solid var(--divider);
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex: none;
+}
+
+.frame-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.frame-list {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.frame-tab {
+  flex: none;
+  min-width: 32px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 8px;
+  background: #2c2c31;
+  color: #b9b9bf;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.frame-tab.on {
+  background: var(--green);
+  color: var(--accent-ink);
+}
+
+.frame-tab:disabled {
+  opacity: 0.55;
+}
+
+.frame-btn {
+  flex: none;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  background: #2c2c31;
+  color: #dcdce0;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.frame-btn.on {
+  background: var(--green);
+  color: var(--accent-ink);
+}
+
+.frame-btn:disabled {
+  opacity: 0.35;
+}
+
+.frame-play {
+  min-width: 34px;
+  padding: 0 10px;
+}
+
+.frame-fps {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: #b9b9bf;
+}
+
+.frame-fps input {
+  width: 40px;
+  height: 26px;
+  border-radius: 6px;
+  border: 1px solid #3a3a40;
+  background: #1d1d20;
+  color: var(--text);
+  text-align: center;
+  font-size: 11px;
+}
+
+.onion-counts {
+  display: flex;
+  gap: 4px;
+}
+
+.onion-counts .chipbtn {
+  height: 26px;
+  min-width: 26px;
+  padding: 0 8px;
+}
+
+.sprite-sheet-wrap {
+  position: relative;
+  width: 100%;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #1d1d20;
+  line-height: 0;
+}
+
+.sprite-sheet-wrap img {
+  display: block;
+  width: 100%;
+  height: auto;
+  image-rendering: pixelated;
+}
+
+.sprite-sheet-grid {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
 .param-row {
   display: flex;
   align-items: center;

@@ -42,11 +42,6 @@ export async function saveProjects(projects: Project[]): Promise<void> {
   await Promise.all([...projects.map((p) => tx.store.put(p)), tx.done]);
 }
 
-export async function deleteProjectRow(id: string): Promise<void> {
-  const database = await db();
-  await database.delete('projects', id);
-}
-
 export async function deleteProjects(ids: string[]): Promise<void> {
   const database = await db();
   const tx = database.transaction('projects', 'readwrite');

@@ -1,46 +1,43 @@
-import { readFileSync, existsSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { resolve, join } from 'node:path';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
-const require = createRequire(import.meta.url);
 const root = process.cwd();
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-const all = { ...pkg.dependencies, ...pkg.devDependencies };
+const runtimeLicenses = new Set(['MIT', 'ISC', 'Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', 'MPL-2.0', '0BSD']);
+let failed = false;
 
-const rows = [];
-for (const name of Object.keys(all).sort()) {
-  const dir = join(root, 'node_modules', name);
-  const manifest = join(dir, 'package.json');
-  if (!existsSync(manifest)) {
-    rows.push([name, 'MISSING', '-', '-']);
-    continue;
-  }
-  const p = JSON.parse(readFileSync(manifest, 'utf8'));
-  rows.push([name, p.version ?? '?', p.license ?? (p.licenses ? 'see licenses' : 'UNKNOWN'), p.type ?? 'commonjs']);
-}
-
-const w = (s, n) => String(s).padEnd(n);
-console.log(w('package', 26) + w('version', 12) + w('license', 14) + 'module');
-console.log('-'.repeat(62));
-for (const r of rows) console.log(w(r[0], 26) + w(r[1], 12) + w(r[2], 14) + r[3]);
-
-console.log('\nimport check:');
-for (const name of ['culori', 'fflate', 'idb', 'zustand', 'magic-wand-js', '@jaames/iro', 'react', '@capacitor/core']) {
-  try {
-    const m = await import(name);
-    const keys = Object.keys(m).slice(0, 5).join(',');
-    console.log(`  ok   ${name}  exports: ${keys || '(empty)'}`);
-  } catch (e) {
-    console.log(`  warn ${name}  ${e.code || e.name}: ${String(e.message).split('\n')[0].slice(0, 90)}`);
+for (const kind of ['dependencies', 'devDependencies']) {
+  for (const name of Object.keys(pkg[kind] ?? {}).sort()) {
+    const manifestPath = join(root, 'node_modules', name, 'package.json');
+    if (!existsSync(manifestPath)) {
+      console.error(`MISSING  ${kind} ${name}`);
+      failed = true;
+      continue;
+    }
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    const license = typeof manifest.license === 'string' ? manifest.license : 'UNKNOWN';
+    console.log(`${kind.padEnd(16)} ${name.padEnd(28)} ${(manifest.version ?? '?').padEnd(10)} ${license}`);
+    if (kind === 'dependencies' && !runtimeLicenses.has(license)) {
+      console.error(`LICENSE  ${name}: ${license}`);
+      failed = true;
+    }
   }
 }
 
-// 最小功能冒烟：颜色转换 + zip 打包
-const { converter } = await import('culori');
-const toHsv = converter('hsv');
-console.log('\nculori hsv(#7CB342):', JSON.stringify(toHsv('#7CB342')));
+const noticesPath = join(root, 'THIRD_PARTY_NOTICES.md');
+const notices = existsSync(noticesPath) ? readFileSync(noticesPath, 'utf8') : '';
+if (!notices.includes('Perfect Pixel') || !notices.includes('MIT License')) {
+  console.error('NOTICE   第三方许可声明缺少 Perfect Pixel / MIT License');
+  failed = true;
+}
+if (!existsSync(join(root, 'src/core/perfectPixel.ts'))) {
+  console.error('NOTICE   声明引用的 src/core/perfectPixel.ts 不存在');
+  failed = true;
+}
+if (!existsSync(join(root, 'LICENSE')) || !readFileSync(join(root, 'LICENSE'), 'utf8').includes('MIT License')) {
+  console.error('LICENSE  项目 LICENSE 缺失或不是 MIT');
+  failed = true;
+}
 
-const { zipSync, unzipSync, strToU8, strFromU8 } = await import('fflate');
-const zipped = zipSync({ 'project.json': strToU8('{"format":"pixeluv-project"}') });
-const back = strFromU8(unzipSync(zipped)['project.json']);
-console.log('fflate roundtrip:', back);
+if (failed) process.exitCode = 1;
+else console.log('\n依赖安装、运行时许可证 allowlist、第三方声明引用：通过');

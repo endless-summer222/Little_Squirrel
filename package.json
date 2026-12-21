@@ -8,7 +8,11 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node tests/core.test.mjs && node tests/repo-facts.test.mjs",
+    "check:deps": "node scripts/check-deps.mjs",
+    "audit:context": "node scripts/audit-ai-context.mjs",
+    "check": "npm run typecheck && npm run test && npm run check:deps && npm run audit:context"
   },
   "engines": {
     "node": ">=20"

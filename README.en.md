@@ -70,6 +70,7 @@ Package `com.icanfly.pixeluv`. Chinese locale shows 「小松鼠」, other local
 pnpm install
 pnpm run dev        # http://127.0.0.1:5173
 pnpm run build
+pnpm run check      # typecheck + tests + dependency licenses + AI-context audit
 ```
 
 Android build (JDK 21 + Android SDK):

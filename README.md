@@ -72,6 +72,7 @@
 pnpm install
 pnpm run dev        # http://127.0.0.1:5173
 pnpm run build
+pnpm run check      # 类型检查 + 单元测试 + 依赖许可 + AI 上下文审计
 ```
 
 Android 打包（需 JDK 21 + Android SDK）：

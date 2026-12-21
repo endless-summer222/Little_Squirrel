@@ -1,4 +1,6 @@
-import { compositeLayers, ensureLayers } from './layers';
+import { compositeLayers, createLayer, ensureLayers } from './layers';
+import { ensureFrames } from './frames';
+import { packSpriteSheet } from './spritesheet';
 import type { Project } from './types';
 
 
@@ -142,6 +144,102 @@ export async function saveProjectPng(project: Project, scale = 1): Promise<strin
   return `浏览器下载目录/${filename}`;
 }
 
-export async function exportProjectPng(project: Project, scale = 1): Promise<string> {
-  return saveProjectPng(project, scale);
+/** 导出全部序列帧：每帧一张 PNG，文件名以 001、002… 补零排序 */
+export async function saveProjectFrames(project: Project, scale = 1): Promise<string> {
+  const frames = ensureFrames(project);
+  if (frames.length <= 1) return saveProjectPng(project, scale);
+  const base = safeName(project.name || 'animation');
+  const pad = String(frames.length).length;
+  const filenameFor = (index: number) => `${base}_${String(index + 1).padStart(pad, '0')}`;
+
+  if (isNative()) {
+    const { Filesystem, Directory } = await import('@capacitor/filesystem');
+    const folder = `LittleSquirrel/${base}_frames`;
+    const uris: string[] = [];
+    for (let i = 0; i < frames.length; i += 1) {
+      const { blob, filename } = await renderBlob({ ...project, layers: frames[i].layers, name: filenameFor(i) }, scale);
+      const data = await blobToBase64(blob);
+      const res = await Filesystem.writeFile({
+        path: `${folder}/${filename}`,
+        data,
+        directory: Directory.Documents,
+        recursive: true,
+      });
+      uris.push(res.uri);
+    }
+    try {
+      const { Share } = await import('@capacitor/share');
+      await Share.share({ title: base, files: uris, dialogTitle: '导出序列帧' });
+    } catch {
+      // 用户取消系统分享不算导出失败
+    }
+    return `Documents/${folder}/（${frames.length} 帧）`;
+  }
+
+  for (let i = 0; i < frames.length; i += 1) {
+    const { blob, filename } = await renderBlob({ ...project, layers: frames[i].layers, name: filenameFor(i) }, scale);
+    downloadBlob(blob, filename);
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 180));
+  }
+  return `浏览器下载目录/（${frames.length} 张序列帧 PNG）`;
+}
+
+/**
+ * 把所有帧打包成一张网格精灵表 PNG 导出。
+ * columns 为空时自动取接近正方形的列数；顺序与精灵图切分一致（从左到右、从上到下）。
+ */
+export async function saveProjectSpriteSheet(
+  project: Project,
+  scale = 1,
+  columns?: number,
+): Promise<string> {
+  const frames = ensureFrames(project);
+  const width = project.width;
+  const height = project.height;
+  const cols =
+    typeof columns === 'number' && Number.isInteger(columns) && columns >= 1 && columns <= frames.length
+      ? columns
+      : Math.max(1, Math.ceil(Math.sqrt(frames.length)));
+  const framePixels = frames.map((frame) =>
+    frame.layers.length > 0
+      ? compositeLayers(frame.layers, width, height, project.bgColor)
+      : new Uint8ClampedArray(width * height * 4),
+  );
+  const packed = packSpriteSheet(framePixels, width, height, cols);
+  const layer = createLayer(packed.width, packed.height, '精灵表', packed.pixels);
+  const sheetProject: Project = {
+    ...project,
+    width: packed.width,
+    height: packed.height,
+    layers: [layer],
+    activeLayerId: layer.id,
+    frames: undefined,
+    activeFrameId: undefined,
+    bgColor: null,
+  };
+  const { blob, filename } = await renderBlob(
+    { ...sheetProject, name: `${safeName(project.name || 'sprite')}_sheet` },
+    scale,
+  );
+
+  if (isNative()) {
+    const { Filesystem, Directory } = await import('@capacitor/filesystem');
+    const data = await blobToBase64(blob);
+    const res = await Filesystem.writeFile({
+      path: `LittleSquirrel/${filename}`,
+      data,
+      directory: Directory.Documents,
+      recursive: true,
+    });
+    try {
+      const { Share } = await import('@capacitor/share');
+      await Share.share({ title: filename, url: res.uri, dialogTitle: '导出精灵表' });
+    } catch {
+      // 用户取消系统分享不算导出失败
+    }
+    return `Documents/LittleSquirrel/${filename}`;
+  }
+
+  downloadBlob(blob, filename);
+  return `浏览器下载目录/${filename}`;
 }

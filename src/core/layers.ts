@@ -1,7 +1,7 @@
 import type { BlendMode, Layer, Project } from './types';
 
 let seq = 0;
-function newLayerId(): string {
+export function newLayerId(): string {
   seq += 1;
   return `lyr_${Date.now().toString(36)}_${seq}`;
 }

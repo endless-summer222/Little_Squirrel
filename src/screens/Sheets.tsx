@@ -1,8 +1,9 @@
-﻿import { createPortal } from 'react-dom';
+import { createPortal } from 'react-dom';
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { converter, formatHex } from 'culori';
 import { parseHex } from '../core/pixels';
-import type { BlendMode, Layer, LayerGroup } from '../core/types';
+import { CANVAS, NAME_MAX, PALETTE_MAX, clampCanvasSize } from '../core/limits';
+import type { BlendMode, Layer, LayerGroup, OnionSettings } from '../core/types';
 import { useApp } from '../state/useApp';
 import { ColorWheel } from '../components/ColorWheel';
 import {
@@ -47,25 +48,23 @@ export function Sheet({
   );
 }
 
-const SIZES = [32, 64, 128, 256, 512, 1024];
-
 export function NewProjectSheet({ folderId }: { folderId: string | null }) {
   const createProject = useApp((s) => s.createProject);
-  const [width, setWidth] = useState('64');
-  const [height, setHeight] = useState('64');
+  const [width, setWidth] = useState(String(CANVAS.fallback));
+  const [height, setHeight] = useState(String(CANVAS.fallback));
   const [name, setName] = useState('');
 
   const clamp = (v: string) => {
     const n = parseInt(v, 10);
     if (!Number.isFinite(n)) return '';
-    return String(Math.min(1024, Math.max(1, n)));
+    return String(clampCanvasSize(n));
   };
   const preset = (n: number) => {
     setWidth(String(n));
     setHeight(String(n));
   };
-  const numW = parseInt(width, 10) || 64;
-  const numH = parseInt(height, 10) || 64;
+  const numW = parseInt(width, 10) || CANVAS.fallback;
+  const numH = parseInt(height, 10) || CANVAS.fallback;
 
   return (
     <Sheet title="新建贴图">
@@ -73,7 +72,7 @@ export function NewProjectSheet({ folderId }: { folderId: string | null }) {
         预设（正方形）
       </div>
       <div className="opt-grid">
-        {SIZES.map((s) => (
+        {CANVAS.presets.map((s) => (
           <button
             key={s}
             className={`opt ${numW === s && numH === s ? 'sel' : ''}`}
@@ -93,8 +92,8 @@ export function NewProjectSheet({ folderId }: { folderId: string | null }) {
           <input
             type="number"
             inputMode="numeric"
-            min={1}
-            max={1024}
+            min={CANVAS.min}
+            max={CANVAS.max}
             placeholder="宽"
             value={width}
             onChange={(e) => setWidth(e.target.value.replace(/[^0-9]/g, '').slice(0, 4))}
@@ -108,8 +107,8 @@ export function NewProjectSheet({ folderId }: { folderId: string | null }) {
           <input
             type="number"
             inputMode="numeric"
-            min={1}
-            max={1024}
+            min={CANVAS.min}
+            max={CANVAS.max}
             placeholder="高"
             value={height}
             onChange={(e) => setHeight(e.target.value.replace(/[^0-9]/g, '').slice(0, 4))}
@@ -122,7 +121,7 @@ export function NewProjectSheet({ folderId }: { folderId: string | null }) {
       <div className="row" style={{ borderBottom: 0 }}>
         <input
           className="text-input"
-          maxLength={65}
+          maxLength={NAME_MAX}
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder="名称（可选）"
@@ -131,8 +130,8 @@ export function NewProjectSheet({ folderId }: { folderId: string | null }) {
           className="primary"
           style={{ height: 40 }}
           onClick={() => createProject(
-            parseInt(clamp(width), 10) || 64,
-            parseInt(clamp(height), 10) || 64,
+            parseInt(clamp(width), 10) || CANVAS.fallback,
+            parseInt(clamp(height), 10) || CANVAS.fallback,
             name,
             folderId,
           )}
@@ -155,7 +154,7 @@ export function NewFolderSheet({ folderId }: { folderId: string | null }) {
       <div className="row" style={{ borderBottom: 0 }}>
         <input
           className="text-input"
-          maxLength={65}
+          maxLength={NAME_MAX}
           autoFocus
           value={name}
           onChange={(e) => setName(e.target.value)}
@@ -193,7 +192,7 @@ export function RenameSheet({
       <div className="row" style={{ borderBottom: 0 }}>
         <input
           className="text-input"
-          maxLength={65}
+          maxLength={NAME_MAX}
           autoFocus
           value={name}
           onChange={(e) => setName(e.target.value)}
@@ -398,7 +397,7 @@ export function ColorSheet({
 
       <div className="row" style={{ borderBottom: 0, alignItems: 'flex-start' }}>
         <span>
-          色板 <span className="muted">{palette.length}/64</span>
+          色板 <span className="muted">{palette.length}/{PALETTE_MAX}</span>
         </span>
         {palette.length > 0 && (
           <div style={{ display: 'flex', gap: 6 }}>
@@ -445,8 +444,6 @@ export function ColorSheet({
     </Sheet>
   );
 }
-
-export type SelectionTool = 'rect' | 'ellipse' | 'lasso' | 'polygon' | 'wand' | 'move';
 
 const BLEND_LABEL: Record<string, string> = {
   normal: '正常',
@@ -804,7 +801,7 @@ export function LayersSheet({
         <div className="row layer-rename-row">
           <input
             className="name-input"
-            maxLength={65}
+            maxLength={NAME_MAX}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
@@ -1059,9 +1056,13 @@ export function GridSheet({
 
 export function ExportSheet({
   onExport,
+  onExportFrames,
+  frameCount = 1,
   lastPath,
 }: {
   onExport: (scale: number) => void;
+  onExportFrames?: (scale: number) => void;
+  frameCount?: number;
   lastPath?: string;
 }) {
   return (
@@ -1074,8 +1075,197 @@ export function ExportSheet({
           导出 4×
         </button>
       </div>
+      {frameCount > 1 && onExportFrames && (
+        <>
+          <div className="row" style={{ borderBottom: 0, marginTop: 8 }}>
+            <button className="primary" style={{ flex: 1, marginRight: 8 }} onClick={() => onExportFrames(1)}>
+              导出序列帧 1×
+            </button>
+            <button className="primary" style={{ flex: 1 }} onClick={() => onExportFrames(4)}>
+              导出序列帧 4×
+            </button>
+          </div>
+          <p className="muted" style={{ margin: '10px 0 0' }}>
+            共 {frameCount} 帧：每帧一张 PNG，按序号命名。
+          </p>
+        </>
+      )}
       <p className="muted" style={{ margin: '10px 0 0' }}>
         {lastPath ? `最近导出：${lastPath}` : '导出到 Documents/LittleSquirrel/（Android），文件名与工程同名。'}
+      </p>
+    </Sheet>
+  );
+}
+
+export function ExportFramesSheet({
+  frameCount,
+  onExport,
+}: {
+  frameCount: number;
+  onExport: (scale: number) => void;
+}) {
+  return (
+    <Sheet title="导出序列帧">
+      <div className="row" style={{ borderBottom: 0 }}>
+        <button className="primary" style={{ flex: 1, marginRight: 8 }} onClick={() => onExport(1)}>
+          导出序列帧 1×
+        </button>
+        <button className="primary" style={{ flex: 1 }} onClick={() => onExport(4)}>
+          导出序列帧 4×
+        </button>
+      </div>
+      <p className="muted" style={{ margin: '10px 0 0' }}>
+        {frameCount > 1
+          ? `共 ${frameCount} 帧：每帧一张 PNG，按序号命名。`
+          : '当前只有 1 帧，将按单张 PNG 导出。'}
+      </p>
+    </Sheet>
+  );
+}
+
+export function ExportSpriteSheetSheet({
+  frameCount,
+  frameWidth,
+  frameHeight,
+  onExport,
+}: {
+  frameCount: number;
+  frameWidth: number;
+  frameHeight: number;
+  onExport: (scale: number, columns: number) => void;
+}) {
+  const [columnsInput, setColumnsInput] = useState(() =>
+    String(Math.max(1, Math.ceil(Math.sqrt(frameCount)))),
+  );
+  const columns = /^\d+$/.test(columnsInput) ? Number(columnsInput) : 0;
+  const valid = columns >= 1 && columns <= frameCount;
+  const rows = valid ? Math.ceil(frameCount / columns) : 0;
+  return (
+    <Sheet title="导出精灵表">
+      <div className="size-inputs">
+        <label>
+          <span>每行帧数</span>
+          <input
+            type="number"
+            inputMode="numeric"
+            min={1}
+            max={frameCount}
+            value={columnsInput}
+            aria-label="每行帧数"
+            aria-invalid={!valid}
+            onChange={(e) => setColumnsInput(e.target.value.replace(/[^\d]/g, '').slice(0, 6))}
+          />
+        </label>
+      </div>
+      {valid ? (
+        <p className="muted">
+          共 {frameCount} 帧 → {columns} 列 × {rows} 行，导出尺寸 {frameWidth * columns}×
+          {frameHeight * rows}（按帧从左到右、从上到下排列）。
+        </p>
+      ) : (
+        <p className="muted" style={{ color: 'var(--danger)' }}>
+          请输入 1~{frameCount} 的整数
+        </p>
+      )}
+      <div className="row" style={{ borderBottom: 0 }}>
+        <button
+          className="primary"
+          style={{ flex: 1, marginRight: 8 }}
+          disabled={!valid}
+          onClick={() => valid && onExport(1, columns)}
+        >
+          导出精灵表 1×
+        </button>
+        <button
+          className="primary"
+          style={{ flex: 1 }}
+          disabled={!valid}
+          onClick={() => valid && onExport(4, columns)}
+        >
+          导出精灵表 4×
+        </button>
+      </div>
+    </Sheet>
+  );
+}
+
+export function OnionSheet({
+  onion,
+  onChange,
+}: {
+  onion: OnionSettings;
+  onChange: (patch: Partial<OnionSettings>) => void;
+}) {
+  const counts = [0, 1, 2, 3];
+  return (
+    <Sheet title="洋葱皮设置">
+      <div className="row">
+        <span>显示洋葱皮</span>
+        <button
+          className={`chipbtn ${onion.enabled ? 'on' : ''}`}
+          onClick={() => onChange({ enabled: !onion.enabled })}
+        >
+          {onion.enabled ? '已开启' : '已关闭'}
+        </button>
+      </div>
+      <div className="row">
+        <span>前面的帧</span>
+        <div className="onion-counts">
+          {counts.map((n) => (
+            <button
+              key={n}
+              className={`chipbtn ${onion.before === n ? 'on' : ''}`}
+              onClick={() => onChange({ before: n })}
+            >
+              {n}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="row">
+        <span>后面的帧</span>
+        <div className="onion-counts">
+          {counts.map((n) => (
+            <button
+              key={n}
+              className={`chipbtn ${onion.after === n ? 'on' : ''}`}
+              onClick={() => onChange({ after: n })}
+            >
+              {n}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="slider-line">
+        <span className="slabel">透明度</span>
+        <input
+          type="range"
+          min={5}
+          max={80}
+          value={Math.round(onion.opacity * 100)}
+          onChange={(e) => onChange({ opacity: Number(e.target.value) / 100 })}
+          aria-label="洋葱皮透明度"
+        />
+        <span className="sval">{Math.round(onion.opacity * 100)}%</span>
+      </div>
+      <div className="row">
+        <span>前帧颜色</span>
+        <input
+          type="color"
+          value={onion.prevColor}
+          onChange={(e) => onChange({ prevColor: e.target.value })}
+          aria-label="前帧颜色"
+        />
+        <span>后帧颜色</span>
+        <input
+          type="color"
+          value={onion.nextColor}
+          onChange={(e) => onChange({ nextColor: e.target.value })}
+          aria-label="后帧颜色"
+        />
+      </div>
+      <p className="muted" style={{ margin: '10px 0 0' }}>
+        红色调为之前的帧，蓝色调为之后的帧；距离越远越淡。洋葱皮仅用于对位，不会进入导出结果。
       </p>
     </Sheet>
   );
@@ -1157,7 +1347,7 @@ export function OverlaySheet({
             const url = URL.createObjectURL(f);
             const img = new Image();
             img.onload = () => {
-              const max = 1024;
+              const max = CANVAS.max;
               const scale = Math.min(1, max / Math.max(img.width, img.height));
               const w = Math.max(1, Math.round(img.width * scale));
               const h = Math.max(1, Math.round(img.height * scale));
@@ -1197,8 +1387,7 @@ export function ResizeSheet({
   const [h, setH] = useState(String(height));
   const [anchor, setAnchor] = useState('tl');
   const num = (v: string, fallback: number) => {
-    const n = parseInt(v, 10);
-    return Number.isFinite(n) ? Math.min(1024, Math.max(1, n)) : fallback;
+    return clampCanvasSize(parseInt(v, 10), fallback);
   };
   return (
     <Sheet title={title}>

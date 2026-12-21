@@ -1,6 +1,7 @@
 export interface AppSettings {
   gestureUndo: boolean;
   gestureRedo: boolean;
+  gestureDoubleTap: boolean;
   undoSteps: number;
   undoMB: number;
   gridDefault: boolean;
@@ -12,6 +13,7 @@ const KEY = 'pixeluv.settings';
 const DEFAULTS: AppSettings = {
   gestureUndo: true,
   gestureRedo: true,
+  gestureDoubleTap: true,
   undoSteps: 100,
   undoMB: 64,
   gridDefault: false,

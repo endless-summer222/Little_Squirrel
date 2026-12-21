@@ -1,9 +1,12 @@
-﻿import { useEffect, useMemo, useRef, useState } from 'react';
-import { compositeLayers, ensureLayers } from '../core/layers';
-import { saveProjectPng } from '../core/export';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { compositeLayers, createLayer, ensureLayers } from '../core/layers';
+import { saveProjectFrames, saveProjectPng } from '../core/export';
 import { perfectPixel, type PerfectPixelResult } from '../core/perfectPixel';
 import { PerfectPixelSheet } from './PerfectPixelSheet';
+import { SpriteSheetSheet, type SpriteSheetData } from './SpriteSheetSheet';
 import { parseProject, saveProjectFile } from '../core/projectFile';
+import { CANVAS } from '../core/limits';
+import { createFrame, sequenceCanvasSize, sortFrameFiles } from '../core/frames';
 import { useApp, type Project } from '../state/useApp';
 import { TextureView } from '../components/TextureView';
 import {
@@ -73,7 +76,10 @@ function FileCard({
       </div>
       <div className="meta">
         <div className="name">{project.name}</div>
-        <div className="date">{project.updatedAt}</div>
+        <div className="date">
+          {project.updatedAt}
+          {(project.frames?.length ?? 0) > 1 ? ` · ${project.frames?.length} 帧` : ''}
+        </div>
       </div>
       <button
         className="card-menu"
@@ -155,10 +161,13 @@ export function LibraryScreen() {
   const [menuId, setMenuId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [exportPath, setExportPath] = useState<string | null>(null);
+  const [spriteSheet, setSpriteSheet] = useState<SpriteSheetData | null>(null);
   const [renameId, setRenameId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
 
   const importRef = useRef<HTMLInputElement>(null);
+  const seqRef = useRef<HTMLInputElement>(null);
+  const spriteRef = useRef<HTMLInputElement>(null);
   const perfectRef = useRef(false);
   const [pp, setPp] = useState<{
     data: Uint8ClampedArray;
@@ -169,6 +178,7 @@ export function LibraryScreen() {
   } | null>(null);
   const projectRef = useRef<HTMLInputElement>(null);
   const importFullProject = useApp((s) => s.importFullProject);
+  const importSequenceProject = useApp((s) => s.importSequenceProject);
   const moveProjectToFolder = useApp((s) => s.moveProjectToFolder);
   const reorderProjects = useApp((s) => s.reorderProjects);
   const duplicateProject = useApp((s) => s.duplicateProject);
@@ -359,7 +369,7 @@ export function LibraryScreen() {
     try {
       const bitmap = await createImageBitmap(file);
       const maxSide = Math.max(bitmap.width, bitmap.height);
-      const scale = maxSide > 1024 ? 1024 / maxSide : 1;
+      const scale = maxSide > CANVAS.max ? CANVAS.max / maxSide : 1;
       const w = Math.max(1, Math.round(bitmap.width * scale));
       const h = Math.max(1, Math.round(bitmap.height * scale));
       const cv = document.createElement('canvas');
@@ -395,6 +405,80 @@ export function LibraryScreen() {
       );
     } catch {
       showToast('导入失败：请选择 PNG / JPG 图片');
+    }
+  };
+
+  const onPickSequence = async (files: File[]) => {
+    const sorted = sortFrameFiles(
+      files.filter((file) => file.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(file.name)),
+    );
+    if (sorted.length === 0) {
+      showToast('请选择至少一张序列图片');
+      return;
+    }
+    let bitmaps: ImageBitmap[] = [];
+    try {
+      bitmaps = await Promise.all(sorted.map((file) => createImageBitmap(file)));
+      const { width, height, scale } = sequenceCanvasSize(
+        bitmaps.map((bitmap) => ({ width: bitmap.width, height: bitmap.height })),
+      );
+      const sizesDiffer = new Set(bitmaps.map((bitmap) => `${bitmap.width}x${bitmap.height}`)).size > 1;
+      const frames = bitmaps.map((bitmap, index) => {
+        const w = Math.max(1, Math.round(bitmap.width * scale));
+        const h = Math.max(1, Math.round(bitmap.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('canvas unavailable');
+        ctx.imageSmoothingEnabled = false;
+        ctx.drawImage(
+          bitmap,
+          Math.floor((width - w) / 2),
+          Math.floor((height - h) / 2),
+          w,
+          h,
+        );
+        const pixels = new Uint8ClampedArray(ctx.getImageData(0, 0, width, height).data);
+        const layer = createLayer(width, height, '图层 1', pixels);
+        return createFrame(width, height, [layer], sorted[index].name.replace(/\.[^.]+$/, ''));
+      });
+      const name = sorted[0].name.replace(/\.[^.]+$/, '') || '序列帧';
+      importSequenceProject(name, width, height, frames, folderId);
+      showToast(
+        `已导入 ${frames.length} 帧（${width}×${height}${scale < 1 || sizesDiffer ? '，已对齐画布' : ''}）`,
+      );
+    } catch {
+      showToast('序列帧导入失败：请选择多张图片');
+    } finally {
+      bitmaps.forEach((bitmap) => bitmap.close());
+    }
+  };
+
+  const onPickSpriteSheet = async (file: File | undefined) => {
+    if (!file) return;
+    let bitmap: ImageBitmap | null = null;
+    try {
+      bitmap = await createImageBitmap(file);
+      const canvas = document.createElement('canvas');
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('canvas unavailable');
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(bitmap, 0, 0);
+      const image = ctx.getImageData(0, 0, bitmap.width, bitmap.height);
+      setSpriteSheet({
+        name: file.name.replace(/\.[^.]+$/, '') || '精灵图',
+        dataUrl: canvas.toDataURL('image/png'),
+        width: bitmap.width,
+        height: bitmap.height,
+        pixels: new Uint8ClampedArray(image.data),
+      });
+    } catch {
+      showToast('精灵图读取失败');
+    } finally {
+      bitmap?.close();
     }
   };
 
@@ -558,6 +642,29 @@ export function LibraryScreen() {
           e.target.value = '';
         }}
       />
+      <input
+        ref={seqRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        multiple
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const picked = e.target.files ? Array.from(e.target.files) : [];
+          e.target.value = '';
+          void onPickSequence(picked);
+        }}
+      />
+      <input
+        ref={spriteRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const picked = e.target.files?.[0];
+          e.target.value = '';
+          void onPickSpriteSheet(picked);
+        }}
+      />
 
       {sheet === 'new' && <NewProjectSheet folderId={folderId} />}
       {sheet === 'newFolder' && <NewFolderSheet folderId={null} />}
@@ -605,6 +712,18 @@ export function LibraryScreen() {
           }}
         />
       )}
+      {spriteSheet && (
+        <SpriteSheetSheet
+          sprite={spriteSheet}
+          onCancel={() => setSpriteSheet(null)}
+          onError={showToast}
+          onImport={(frames, width, height) => {
+            importSequenceProject(spriteSheet.name, width, height, frames, folderId);
+            setSpriteSheet(null);
+            showToast(`已切分并导入 ${frames.length} 帧（${width}×${height}）`);
+          }}
+        />
+      )}
       {sheet === 'more' && (
         <Sheet title="更多">
           <div className="muted" style={{ marginBottom: 6 }}>
@@ -647,6 +766,24 @@ export function LibraryScreen() {
               }}
             >
               导入图片（自动网格校正）
+            </button>
+            <button
+              className="menu-row"
+              onClick={() => {
+                setSheet(null);
+                seqRef.current?.click();
+              }}
+            >
+              导入序列帧（多选图片）
+            </button>
+            <button
+              className="menu-row"
+              onClick={() => {
+                setSheet(null);
+                spriteRef.current?.click();
+              }}
+            >
+              导入精灵图（切分序列帧）
             </button>
             <button
               className="menu-row"
@@ -712,6 +849,18 @@ export function LibraryScreen() {
                 <button className="menu-row" onClick={() => void doExport(menuProject, 4)}>
                   导出 PNG（4× 最近邻）
                 </button>
+                {(menuProject.frames?.length ?? 0) > 1 && (
+                  <button
+                    className="menu-row"
+                    onClick={() => {
+                      const target = menuProject;
+                      setMenuId(null);
+                      void saveProjectFrames(target, 1).catch(() => showToast('导出失败'));
+                    }}
+                  >
+                    导出序列帧（1×）
+                  </button>
+                )}
                 <button
                   className="menu-row"
                   onClick={async () => {

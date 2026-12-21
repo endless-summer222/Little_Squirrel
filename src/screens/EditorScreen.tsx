@@ -40,16 +40,33 @@ import {
 } from '../components/icons';
 import { adjustPixel, cloneBuffer, parseHex, toHex } from '../core/pixels';
 import {
+  BRUSH,
+  CANVAS,
+  FPS,
+  PALETTE_MAX,
+  clampBrushSize,
+  clampFps,
+  clampName,
+  clampZoom,
+} from '../core/limits';
+import {
   BLEND_TO_GCO,
   activeLayer,
   compositeLayers,
   createLayer,
-  ensureLayers,
   fullRect,
   unionRect,
   type Rect,
 } from '../core/layers';
-import type { BlendMode, Layer, LayerGroup, Overlay as OverlayData } from '../core/types';
+import type {
+  BlendMode,
+  Frame,
+  Layer,
+  LayerGroup,
+  OnionSettings,
+  Overlay as OverlayData,
+} from '../core/types';
+import { cloneFrame, createFrame, ensureFrames, normalizeOnion } from '../core/frames';
 import {
   combineMask,
   featherMask,
@@ -70,17 +87,19 @@ import {
   EffectsSheet,
   HelpSheet,
   ExportSheet,
+  ExportFramesSheet,
+  ExportSpriteSheetSheet,
   GridSheet,
   LayersSheet,
   ResizeSheet,
   OverlaySheet,
+  OnionSheet,
 } from './Sheets';
-import { saveProjectPng } from '../core/export';
+import { saveProjectFrames, saveProjectPng, saveProjectSpriteSheet } from '../core/export';
 import { snapCorners, warpContent, type Pt } from '../core/transform';
 import { loadSettings, saveSettings } from '../core/settings';
 
 const DEFAULT_SWATCHES = ['#1F2937', '#111827', '#0B1220', '#0F172A', '#4B5563', '#94A3B8'];
-const MAX_PALETTE = 64;
 
 interface ToolDef {
   id: ToolId;
@@ -185,7 +204,7 @@ export function EditorScreen() {
   const sheet = useApp((s) => s.sheet);
   const setSheet = useApp((s) => s.setSheet);
   const closeProject = useApp((s) => s.closeProject);
-  const updateProjectLayers = useApp((s) => s.updateProjectLayers);
+  const updateProjectFrames = useApp((s) => s.updateProjectFrames);
   const updateProjectOverlay = useApp((s) => s.updateProjectOverlay);
   const resizeProject = useApp((s) => s.resizeProject);
   const updateProjectPalette = useApp((s) => s.updateProjectPalette);
@@ -193,19 +212,29 @@ export function EditorScreen() {
   const updateProjectBg = useApp((s) => s.updateProjectBg);
   const showToast = useApp((s) => s.showToast);
 
-  const width = project?.width ?? 64;
-  const height = project?.height ?? 64;
+  const width = project?.width ?? CANVAS.fallback;
+  const height = project?.height ?? CANVAS.fallback;
 
-  const initialLayers = useMemo<Layer[]>(() => {
-    if (project) return ensureLayers(project);
-    return [createLayer(width, height, '图层 1')];
+  const initialFrames = useMemo<Frame[]>(() => {
+    if (project) return ensureFrames(project);
+    const layer = createLayer(width, height, '图层 1');
+    return [{ id: 'frame-1', name: '帧 1', layers: [layer], groups: [], activeLayerId: layer.id }];
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  const initialFrame = initialFrames.find((frame) => frame.id === project?.activeFrameId) ?? initialFrames[0];
+  const initialLayers = initialFrame.layers;
 
   const [layers, setLayers] = useState<Layer[]>(initialLayers);
   const [activeId, setActiveId] = useState<string>(
-    () => project?.activeLayerId ?? initialLayers[0].id,
+    () => initialFrame.activeLayerId ?? initialLayers[0].id,
   );
+  const [frames, setFrames] = useState<Frame[]>(initialFrames);
+  const framesRef = useRef<Frame[]>(frames);
+  const [activeFrameId, setActiveFrameId] = useState(initialFrame.id);
+  const activeFrameIdRef = useRef(activeFrameId);
+  const [frameFps, setFrameFps] = useState(() => clampFps(project?.fps ?? FPS.fallback));
+  const [onion, setOnion] = useState<OnionSettings>(() => normalizeOnion(project?.onion));
+  const [playing, setPlaying] = useState(false);
   const active = activeLayer(layers, activeId);
   const activeIndex = Math.max(0, layers.findIndex((l) => l.id === active?.id));
 
@@ -215,11 +244,68 @@ export function EditorScreen() {
   const paletteRef = useRef(palette);
   paletteRef.current = palette;
 
-  const [groups, setGroups] = useState<LayerGroup[]>(() => project?.groups ?? []);
+  const [groups, setGroups] = useState<LayerGroup[]>(() => initialFrame.groups ?? []);
   const [overlay, setOverlay] = useState<OverlayData | undefined>(project?.overlay);
   const overlayImg = useRef<HTMLImageElement | null>(null);
   const layersRef = useRef(layers);
   layersRef.current = layers;
+
+  /** 把当前编辑中的图层写回当前帧（只更新 ref，不触发每笔重绘时重建帧列表） */
+  const commitCurrentRef = (
+    nextLayers: Layer[] = layers,
+    nextActiveId: string = activeId,
+    nextGroups: LayerGroup[] = groups,
+  ): Frame[] => {
+    const nextFrames = framesRef.current.map((frame) =>
+      frame.id === activeFrameIdRef.current
+        ? { ...frame, layers: nextLayers, activeLayerId: nextActiveId, groups: nextGroups }
+        : frame,
+    );
+    framesRef.current = nextFrames;
+    return nextFrames;
+  };
+
+  const persistFrames = (
+    nextFrames: Frame[],
+    currentFrameId: string = activeFrameIdRef.current,
+    meta: { fps?: number; onion?: OnionSettings } = {},
+  ) => {
+    if (project) {
+      updateProjectFrames(project.id, nextFrames, currentFrameId, {
+        fps: meta.fps ?? frameFps,
+        onion: meta.onion ?? onion,
+      });
+    }
+  };
+
+  const onionLayers = useMemo(() => {
+    if (!onion.enabled || playing) return [];
+    const index = frames.findIndex((frame) => frame.id === activeFrameId);
+    if (index < 0) return [];
+    const out: { canvas: HTMLCanvasElement; alpha: number }[] = [];
+    const addGhost = (frameIndex: number, color: string, distance: number) => {
+      const frame = frames[frameIndex];
+      if (!frame || frame.layers.length === 0) return;
+      const pixels = compositeLayers(frame.layers, width, height);
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.putImageData(new ImageData(new Uint8ClampedArray(pixels), width, height), 0, 0);
+      ctx.globalCompositeOperation = 'source-in';
+      ctx.fillStyle = color;
+      ctx.fillRect(0, 0, width, height);
+      out.push({ canvas, alpha: Math.min(0.85, onion.opacity / distance) });
+    };
+    for (let d = 1; d <= onion.before; d += 1) {
+      if (index - d >= 0) addGhost(index - d, onion.prevColor, d);
+    }
+    for (let d = 1; d <= onion.after; d += 1) {
+      if (index + d < frames.length) addGhost(index + d, onion.nextColor, d);
+    }
+    return out;
+  }, [frames, activeFrameId, onion, playing, width, height]);
 
   const [tool, setTool] = useState<ToolId>('pencil');
   const [hand, setHand] = useState(false);
@@ -241,7 +327,7 @@ export function EditorScreen() {
     const availW = Math.min(window.innerWidth, 430) - 32;
     const availH = window.innerHeight * 0.56;
     const fit = Math.min(availW / width, availH / height);
-    return Math.max(0.1, Math.min(64, Math.round(fit * 100) / 100));
+    return clampZoom(Math.round(fit * 100) / 100);
   });
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const centered = useRef(false);
@@ -288,6 +374,7 @@ export function EditorScreen() {
   const [toolMenu, setToolMenu] = useState(false);
   const [moreMenu, setMoreMenu] = useState(false);
   const moreBtnRef = useRef<HTMLButtonElement>(null);
+  const imageImportRef = useRef<HTMLInputElement>(null);
   const wandWorker = useRef<Worker | null>(null);
   const wandSeq = useRef(0);
   const wandPending = useRef(new Map<number, (mask: Uint8Array | null) => void>());
@@ -668,7 +755,7 @@ export function EditorScreen() {
 
   const rememberColor = (hex: string) => {
     const exists = paletteRef.current.includes(hex);
-    const next = [hex, ...paletteRef.current.filter((c) => c !== hex)].slice(0, MAX_PALETTE);
+    const next = [hex, ...paletteRef.current.filter((c) => c !== hex)].slice(0, PALETTE_MAX);
     setPalette(next);
     if (project) updateProjectPalette(project.id, next);
     if (!exists) return;
@@ -722,13 +809,14 @@ export function EditorScreen() {
   }, [tool]);
 
   useEffect(() => {
-    if (!project) return;
+    if (!project || playing) return;
     const t = window.setTimeout(() => {
-      updateProjectLayers(project.id, layers, activeId, groups);
+      const nextFrames = commitCurrentRef(layers, activeId, groups);
+      updateProjectFrames(project.id, nextFrames, activeFrameIdRef.current, { fps: frameFps, onion });
     }, 1200);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [layers, activeId, groups]);
+  }, [layers, activeId, groups, activeFrameId, frameFps, onion, version, playing]);
 
   useEffect(() => {
     bgColorRef.current = bgColor;
@@ -753,9 +841,91 @@ export function EditorScreen() {
   const saveAndClose = () => {
     // 变换未落定时不能把「已摘掉选区内容」的中间态写盘
     if (transformRef.current) cancelTransform();
-    if (project) updateProjectLayers(project.id, layers, active.id, groups);
+    const nextFrames = commitCurrentRef(layers, active.id, groups);
+    persistFrames(nextFrames, activeFrameIdRef.current);
     closeProject();
     showToast('已保存');
+  };
+
+  const exportProjectFrames = async (scale: number) => {
+    if (!project) return;
+    try {
+      const nextFrames = commitCurrentRef(layers, active.id, groups);
+      persistFrames(nextFrames, activeFrameIdRef.current);
+      const snapshot = {
+        ...project,
+        layers,
+        activeLayerId: active.id,
+        frames: nextFrames,
+        activeFrameId: activeFrameIdRef.current,
+        fps: frameFps,
+        onion,
+      };
+      // 先收起前端面板，导出结果交给系统原生分享/下载
+      setSheet(null);
+      await saveProjectFrames(snapshot, scale);
+    } catch {
+      showToast('导出失败');
+    }
+  };
+
+  const exportProjectSpriteSheet = async (scale: number, columns: number) => {
+    if (!project) return;
+    try {
+      const nextFrames = commitCurrentRef(layers, active.id, groups);
+      persistFrames(nextFrames, activeFrameIdRef.current);
+      const snapshot = {
+        ...project,
+        layers,
+        activeLayerId: active.id,
+        frames: nextFrames,
+        activeFrameId: activeFrameIdRef.current,
+        fps: frameFps,
+        onion,
+      };
+      setSheet(null);
+      await saveProjectSpriteSheet(snapshot, scale, columns);
+    } catch {
+      showToast('导出失败');
+    }
+  };
+
+  const importImageFile = async (file: File | undefined) => {
+    if (!file) return;
+    let bitmap: ImageBitmap | null = null;
+    try {
+      bitmap = await createImageBitmap(file);
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('canvas unavailable');
+      ctx.imageSmoothingEnabled = false;
+      const scale = Math.min(width / bitmap.width, height / bitmap.height);
+      const dw = Math.max(1, Math.round(bitmap.width * scale));
+      const dh = Math.max(1, Math.round(bitmap.height * scale));
+      ctx.drawImage(
+        bitmap,
+        Math.floor((width - dw) / 2),
+        Math.floor((height - dh) / 2),
+        dw,
+        dh,
+      );
+      const pixels = new Uint8ClampedArray(ctx.getImageData(0, 0, width, height).data);
+      if (transformRef.current) cancelTransform();
+      if (floatingRef.current) confirmFloating();
+      pushDoc();
+      const layer = createLayer(width, height, '导入图层', pixels);
+      const index = Math.max(0, layers.findIndex((l) => l.id === active?.id));
+      const next = [...layers];
+      next.splice(index, 0, layer);
+      applyDoc(next, layer.id);
+      showToast('已导入图片为图层');
+    } catch {
+      showToast('图片导入失败');
+    } finally {
+      bitmap?.close();
+    }
   };
 
   const selectLayer = (id: string) => setActiveId(id);
@@ -767,7 +937,7 @@ export function EditorScreen() {
   };
 
   const renameLayer = (id: string, name: string) => {
-    const clean = name.trim().slice(0, 65);
+    const clean = clampName(name);
     const next = layers.map((l) => (l.id === id ? { ...l, name: clean || l.name } : l));
     setLayers(next);
     rebuild(next);
@@ -828,12 +998,24 @@ export function EditorScreen() {
   const applyResize = (nw: number, nh: number, mode: 'canvas' | 'image', anchor: string) => {
     // 先把变换收掉，否则 resize 会基于「已摘掉选区内容」的图层重算
     if (transformRef.current) cancelTransform();
-    const next = layers.map((l) => ({
-      ...l,
-      pixels: resampleBuffer(l.pixels, nw, nh, mode, anchor, [0, 0, 0, 0]),
-      // 蒙版必须跟着一起重采样：尺寸对不上时 new ImageData 会抛 IndexSizeError 直接崩掉
-      mask: l.mask ? resampleBuffer(l.mask, nw, nh, mode, anchor, [255, 255, 255, 255]) : undefined,
+    commitCurrentRef();
+    const resampleLayers = (list: Layer[]) =>
+      list.map((l) => ({
+        ...l,
+        pixels: resampleBuffer(l.pixels, nw, nh, mode, anchor, [0, 0, 0, 0]),
+        // 蒙版必须跟着一起重采样：尺寸对不上时 new ImageData 会抛 IndexSizeError 直接崩掉
+        mask: l.mask
+          ? resampleBuffer(l.mask, nw, nh, mode, anchor, [255, 255, 255, 255])
+          : undefined,
+      }));
+    const nextFrames = framesRef.current.map((frame) => ({
+      ...frame,
+      layers: resampleLayers(frame.layers),
     }));
+    const currentFrame = nextFrames.find((frame) => frame.id === activeFrameIdRef.current) ?? nextFrames[0];
+    const next = currentFrame.layers;
+    framesRef.current = nextFrames;
+    setFrames(nextFrames);
     // 历史快照按画布尺寸存，尺寸变了就回放不了；留着只会在下次撤销时崩
     undoRef.current = [];
     redoRef.current = [];
@@ -845,7 +1027,7 @@ export function EditorScreen() {
     setFloating(null);
     floatingRef.current = null;
     syncFloatCanvas(null);
-    if (project) resizeProject(project.id, nw, nh, next);
+    if (project) resizeProject(project.id, nw, nh, next, nextFrames, currentFrame.id);
     setSheet(null);
     setVersion((v) => v + 1);
     showToast(mode === 'canvas' ? `画布已改为 ${nw}×${nh}` : `图像已缩放为 ${nw}×${nh}`);
@@ -1008,7 +1190,7 @@ export function EditorScreen() {
     const nextLayers = layers.map((l) => (l.groupId === id ? { ...l, groupId: parentId } : l));
     setGroups(nextGroups);
     setLayers(nextLayers);
-    if (project) updateProjectLayers(project.id, nextLayers, activeId, nextGroups);
+    persistFrames(commitCurrentRef(nextLayers, activeId, nextGroups));
   };
 
   const addGroup = (parentId?: string) => {
@@ -1020,7 +1202,7 @@ export function EditorScreen() {
     };
     const nextGroups = [...groups, g];
     setGroups(nextGroups);
-    if (project) updateProjectLayers(project.id, layers, activeId, nextGroups);
+    persistFrames(commitCurrentRef(layers, activeId, nextGroups));
   };
 
   const toggleGroup = (id: string) => {
@@ -1041,7 +1223,7 @@ export function EditorScreen() {
       arr.push(moved);
     }
     applyDoc(arr, layerId);
-    if (project) updateProjectLayers(project.id, arr, layerId, groupList);
+    persistFrames(commitCurrentRef(arr, layerId, groupList));
   };
 
   const setSelMask = (mask: Uint8Array) => {
@@ -1824,6 +2006,160 @@ export function EditorScreen() {
     strokeActive.current = false;
   };
 
+  const clearFrameHistory = () => {
+    undoRef.current = [];
+    redoRef.current = [];
+    strokeActive.current = false;
+    syncHist();
+  };
+
+  const loadFrame = (nextFrames: Frame[], frame: Frame, persist = true) => {
+    let target = frame;
+    let list = nextFrames;
+    if (target.layers.length === 0) {
+      const layer = createLayer(width, height, '图层 1');
+      target = { ...target, layers: [layer], activeLayerId: layer.id };
+      list = nextFrames.map((item) => (item.id === target.id ? target : item));
+    }
+    framesRef.current = list;
+    setFrames(list);
+    activeFrameIdRef.current = target.id;
+    setActiveFrameId(target.id);
+    layersRef.current = target.layers;
+    setLayers(target.layers);
+    setActiveId(
+      target.activeLayerId && target.layers.some((layer) => layer.id === target.activeLayerId)
+        ? target.activeLayerId
+        : target.layers[0].id,
+    );
+    setGroups(target.groups ?? []);
+    clearFrameHistory();
+    setMaskEditing(false);
+    setSelection(null);
+    setSelPath(null);
+    setFloating(null);
+    floatingRef.current = null;
+    syncFloatCanvas(null);
+    rebuild(target.layers);
+    if (persist) persistFrames(list, target.id);
+  };
+
+  const switchFrame = (id: string) => {
+    if (playing || id === activeFrameIdRef.current) return;
+    if (transformRef.current) cancelTransform();
+    if (floatingRef.current) confirmFloating();
+    const committed = commitCurrentRef();
+    const target = committed.find((frame) => frame.id === id);
+    if (target) loadFrame(committed, target);
+  };
+
+  const addFrame = () => {
+    if (playing) return;
+    if (transformRef.current) cancelTransform();
+    if (floatingRef.current) confirmFloating();
+    const committed = commitCurrentRef();
+    const index = Math.max(0, committed.findIndex((frame) => frame.id === activeFrameIdRef.current));
+    const frame = createFrame(width, height, undefined, `帧 ${committed.length + 1}`);
+    const nextFrames = [...committed];
+    nextFrames.splice(index + 1, 0, frame);
+    loadFrame(nextFrames, frame);
+  };
+
+  const duplicateFrame = () => {
+    if (playing) return;
+    if (transformRef.current) cancelTransform();
+    if (floatingRef.current) confirmFloating();
+    const committed = commitCurrentRef();
+    const index = Math.max(0, committed.findIndex((frame) => frame.id === activeFrameIdRef.current));
+    const source = committed[index];
+    if (!source) return;
+    const copy = cloneFrame(source, width, height, `${source.name || `帧 ${index + 1}`} 副本`);
+    const nextFrames = [...committed];
+    nextFrames.splice(index + 1, 0, copy);
+    loadFrame(nextFrames, copy);
+  };
+
+  const deleteFrame = () => {
+    if (playing) return;
+    if (framesRef.current.length <= 1) {
+      showToast('至少保留一帧');
+      return;
+    }
+    if (transformRef.current) cancelTransform();
+    if (floatingRef.current) {
+      setFloating(null);
+      floatingRef.current = null;
+      syncFloatCanvas(null);
+    }
+    const index = Math.max(0, framesRef.current.findIndex((frame) => frame.id === activeFrameIdRef.current));
+    const nextFrames = framesRef.current.filter((frame) => frame.id !== activeFrameIdRef.current);
+    const target = nextFrames[Math.min(index, nextFrames.length - 1)];
+    if (target) loadFrame(nextFrames, target);
+  };
+
+  const moveFrame = (direction: -1 | 1) => {
+    if (playing) return;
+    const committed = commitCurrentRef();
+    const index = committed.findIndex((frame) => frame.id === activeFrameIdRef.current);
+    const to = index + direction;
+    if (index < 0 || to < 0 || to >= committed.length) return;
+    const nextFrames = [...committed];
+    const [item] = nextFrames.splice(index, 1);
+    nextFrames.splice(to, 0, item);
+    framesRef.current = nextFrames;
+    setFrames(nextFrames);
+    persistFrames(nextFrames, activeFrameIdRef.current);
+  };
+
+  const togglePlayback = () => {
+    if (playing) {
+      setPlaying(false);
+      return;
+    }
+    if (transformRef.current) cancelTransform();
+    if (floatingRef.current) confirmFloating();
+    commitCurrentRef();
+    setPlaying(true);
+  };
+
+  const wasPlayingRef = useRef(false);
+  useEffect(() => {
+    if (!playing) return;
+    const ctx = composite.getContext('2d');
+    if (!ctx) return;
+    let index = Math.max(
+      0,
+      framesRef.current.findIndex((frame) => frame.id === activeFrameIdRef.current),
+    );
+    const showFrame = (i: number) => {
+      const list = framesRef.current;
+      if (list.length === 0) return;
+      const frame = list[i % list.length];
+      if (!frame || frame.layers.length === 0) return;
+      const pixels = compositeLayers(frame.layers, width, height, bgColor);
+      ctx.save();
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.putImageData(new ImageData(new Uint8ClampedArray(pixels), width, height), 0, 0);
+      ctx.restore();
+      setVersion((v) => v + 1);
+    };
+    showFrame(index);
+    const timer = window.setInterval(() => {
+      const count = framesRef.current.length;
+      if (count === 0) return;
+      index = (index + 1) % count;
+      showFrame(index);
+    }, Math.max(16, Math.round(1000 / clampFps(frameFps))));
+    return () => window.clearInterval(timer);
+  }, [playing, frameFps, width, height, bgColor]);
+
+  useEffect(() => {
+    if (wasPlayingRef.current && !playing) rebuild(layersRef.current);
+    wasPlayingRef.current = playing;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [playing]);
+
   const pickAt = (x: number, y: number) => {
     cancelRecentStroke();
     const ctx = composite.getContext('2d');
@@ -1838,13 +2174,7 @@ export function EditorScreen() {
   };
 
   const toggleFitZoom = () => {
-    const fit = Math.max(
-      0.1,
-      Math.min(
-        64,
-        Math.min((vp.w - 24) / width, (vp.h - 24) / height),
-      ),
-    );
+    const fit = clampZoom(Math.min((vp.w - 24) / width, (vp.h - 24) / height));
     const next = Math.abs(zoom - fit) < Math.max(0.02, fit * 0.02) ? 1 : fit;
     setZoom(Math.round(next * 100) / 100);
     setPan({ x: (vp.w - width * next) / 2, y: (vp.h - height * next) / 2 });
@@ -1942,9 +2272,12 @@ export function EditorScreen() {
             <More size={21} />
           </button>
           <DropMenu anchorRef={moreBtnRef} open={moreMenu} onClose={() => setMoreMenu(false)} direction="down">
+            <button onClick={() => { setMoreMenu(false); imageImportRef.current?.click(); }}>导入图片</button>
             <button onClick={() => { setMoreMenu(false); setSheet('overlay'); }}>参考底图</button>
             <button onClick={() => { setMoreMenu(false); setSheet('effects'); }}>噪点 / 效果</button>
             <button onClick={() => { setMoreMenu(false); setSheet('export'); }}>导出 PNG</button>
+            <button onClick={() => { setMoreMenu(false); setSheet('exportFrames'); }}>导出序列帧</button>
+            <button onClick={() => { setMoreMenu(false); setSheet('exportSprite'); }}>导出精灵表</button>
             <div className="mode-divider" />
             <button onClick={() => { setMoreMenu(false); setSheet('resizeCanvas'); }}>修改画布大小</button>
             <button onClick={() => { setMoreMenu(false); setSheet('resizeImage'); }}>修改图像大小</button>
@@ -2042,9 +2375,10 @@ export function EditorScreen() {
             }}
             gestureUndo={loadSettings().gestureUndo}
             gestureRedo={loadSettings().gestureRedo}
+            gestureDoubleTap={loadSettings().gestureDoubleTap}
             hand={hand}
-            selection={transformData ? null : selection}
-            selPath={transformData ? null : selPath}
+            selection={transformData || playing ? null : selection}
+            selPath={transformData || playing ? null : selPath}
             selTool={selTool}
             selOffset={selOffset}
             bucketTolerance={Math.round(threshold * 2.55)}
@@ -2052,6 +2386,8 @@ export function EditorScreen() {
             bucketAll={bucketAll}
             tileX={tileX}
             tileY={tileY}
+            onionLayers={onionLayers}
+            playing={playing}
             onSelectShape={handleSelectShape}
             onMoveStart={onMoveStart}
             onMoveDelta={onMoveDelta}
@@ -2115,6 +2451,97 @@ export function EditorScreen() {
             <Help size={20} />
           </button>
         </div>
+      </div>
+
+      <div className="frame-bar">
+        <button
+          className={`frame-btn frame-play ${playing ? 'on' : ''}`}
+          aria-label={playing ? '暂停' : '播放'}
+          title={playing ? '暂停' : '播放'}
+          onClick={togglePlayback}
+        >
+          {playing ? '⏸' : '▶'}
+        </button>
+        <button
+          className={`frame-btn ${onion.enabled ? 'on' : ''}`}
+          aria-pressed={onion.enabled}
+          onClick={() => setOnion((prev) => ({ ...prev, enabled: !prev.enabled }))}
+        >
+          洋葱皮
+        </button>
+        <button
+          className="frame-btn"
+          aria-label="洋葱皮设置"
+          onClick={() => setSheet('onion')}
+        >
+          设置
+        </button>
+        <div className="frame-list">
+          {frames.map((frame, index) => (
+            <button
+              key={frame.id}
+              className={`frame-tab ${frame.id === activeFrameId ? 'on' : ''}`}
+              disabled={playing}
+              aria-label={`第 ${index + 1} 帧`}
+              title={frame.name ?? `帧 ${index + 1}`}
+              onClick={() => switchFrame(frame.id)}
+            >
+              {index + 1}
+            </button>
+          ))}
+        </div>
+        <button className="frame-btn" disabled={playing} onClick={addFrame} aria-label="新增帧" title="新增帧">
+          ＋
+        </button>
+        <button className="frame-btn" disabled={playing} onClick={duplicateFrame} aria-label="复制帧" title="复制帧">
+          复制
+        </button>
+        <button
+          className="frame-btn"
+          disabled={playing || frames.length <= 1}
+          onClick={deleteFrame}
+          aria-label="删除帧"
+          title="删除帧"
+        >
+          删除
+        </button>
+        <button
+          className="frame-btn"
+          disabled={playing || frames.findIndex((frame) => frame.id === activeFrameId) <= 0}
+          onClick={() => moveFrame(-1)}
+          aria-label="当前帧前移"
+          title="当前帧前移"
+        >
+          ←
+        </button>
+        <button
+          className="frame-btn"
+          disabled={
+            playing ||
+            frames.findIndex((frame) => frame.id === activeFrameId) >= frames.length - 1
+          }
+          onClick={() => moveFrame(1)}
+          aria-label="当前帧后移"
+          title="当前帧后移"
+        >
+          →
+        </button>
+        <label className="frame-fps">
+          帧率
+          <input
+            type="number"
+            min={FPS.min}
+            max={FPS.max}
+            value={frameFps}
+            disabled={playing}
+            aria-label="帧率"
+            onChange={(e) => {
+              const v = e.target.valueAsNumber;
+              if (Number.isFinite(v)) setFrameFps(clampFps(v));
+            }}
+          />
+          fps
+        </label>
       </div>
 
       {tool === 'select' && !transformData ? (
@@ -2319,20 +2746,19 @@ export function EditorScreen() {
             <span>尺寸</span>
             <input
               type="range"
-              min={1}
-              max={50}
+              min={BRUSH.min}
+              max={BRUSH.max}
               value={brush}
               onChange={(e) => setBrush(Number(e.target.value))}
             />
             <input
               type="number"
               className="num-input"
-              min={1}
-              max={50}
+              min={BRUSH.min}
+              max={BRUSH.max}
               value={brush}
               onChange={(e) => {
-                const v = Number(e.target.value);
-                setBrush(Math.min(50, Math.max(1, Number.isFinite(v) ? Math.round(v) : 1)));
+                setBrush(clampBrushSize(Number(e.target.value)));
               }}
               aria-label="笔刷尺寸"
             />
@@ -2391,8 +2817,8 @@ export function EditorScreen() {
               <span className="plabel">尺寸</span>
               <input
                 type="range"
-                min={1}
-                max={50}
+                min={BRUSH.min}
+                max={BRUSH.max}
                 value={brush}
                 onChange={(e) => setBrush(Number(e.target.value))}
                 aria-label="明度笔刷尺寸"
@@ -2400,12 +2826,11 @@ export function EditorScreen() {
               <input
                 type="number"
                 className="num-input"
-                min={1}
-                max={50}
+                min={BRUSH.min}
+                max={BRUSH.max}
                 value={brush}
                 onChange={(e) => {
-                  const v = Number(e.target.value);
-                  setBrush(Math.min(50, Math.max(1, Number.isFinite(v) ? Math.round(v) : 1)));
+                  setBrush(clampBrushSize(Number(e.target.value)));
                 }}
                 aria-label="笔刷尺寸"
               />
@@ -2492,7 +2917,7 @@ export function EditorScreen() {
           aria-label="应用颜色"
           onClick={() => {
             if (sheet === 'color') setSheet(null);
-            else showToast(`当前色 ${color} · 色板 ${palette.length}/${MAX_PALETTE}`);
+            else showToast(`当前色 ${color} · 色板 ${palette.length}/${PALETTE_MAX}`);
           }}
         >
           <Check size={20} />
@@ -2619,41 +3044,41 @@ export function EditorScreen() {
       {sheet === 'export' && project && (
         <ExportSheet
           lastPath={lastExport}
+          frameCount={frames.length}
           onExport={async (scale) => {
             try {
-              const path = await saveProjectPng(project, scale);
+              const nextFrames = commitCurrentRef();
+              persistFrames(nextFrames, activeFrameIdRef.current);
+              const snapshot = {
+                ...project,
+                layers,
+                activeLayerId: active.id,
+                frames: nextFrames,
+                activeFrameId: activeFrameIdRef.current,
+                fps: frameFps,
+                onion,
+              };
+              const path = await saveProjectPng(snapshot, scale);
               setLastExport(path);
               showToast(`已导出：${path}`);
             } catch {
               showToast('导出失败');
             }
           }}
+          onExportFrames={async (scale) => {
+            await exportProjectFrames(scale);
+          }}
         />
       )}
-      {sheet === 'overlay' && (
-        <OverlaySheet
-          overlay={overlay}
-          onImport={(dataUrl) => {
-            const next = { dataUrl, opacity: 0.4, visible: true };
-            setOverlay(next);
-            if (project) updateProjectOverlay(project.id, next);
-          }}
-          onToggle={() => {
-            if (!overlay) return;
-            const next = { ...overlay, visible: !overlay.visible };
-            setOverlay(next);
-            if (project) updateProjectOverlay(project.id, next);
-          }}
-          onOpacity={(v) => {
-            if (!overlay) return;
-            const next = { ...overlay, opacity: v };
-            setOverlay(next);
-            if (project) updateProjectOverlay(project.id, next);
-          }}
-          onRemove={() => {
-            setOverlay(undefined);
-            if (project) updateProjectOverlay(project.id, undefined);
-          }}
+      {sheet === 'exportFrames' && project && (
+        <ExportFramesSheet frameCount={frames.length} onExport={(scale) => void exportProjectFrames(scale)} />
+      )}
+      {sheet === 'exportSprite' && project && (
+        <ExportSpriteSheetSheet
+          frameCount={frames.length}
+          frameWidth={width}
+          frameHeight={height}
+          onExport={(scale, columns) => void exportProjectSpriteSheet(scale, columns)}
         />
       )}
       {sheet === 'overlay' && (
@@ -2689,7 +3114,24 @@ export function EditorScreen() {
           onAdjustHSL={adjustSelectionHSL}
         />
       )}
+      {sheet === 'onion' && (
+        <OnionSheet
+          onion={onion}
+          onChange={(patch) => setOnion((prev) => normalizeOnion({ ...prev, ...patch }))}
+        />
+      )}
       {sheet === 'help' && <HelpSheet />}
+      <input
+        ref={imageImportRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp"
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          void importImageFile(file);
+        }}
+      />
 
     </div>
   );
