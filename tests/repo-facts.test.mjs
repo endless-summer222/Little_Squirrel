@@ -20,7 +20,10 @@ test('发布事实：package.json、Android versionName 与 APK 文件版本一�
   assert.ok(Number.isInteger(versionCode) && versionCode > 0);
 
   const apk = `apk/LittleSquirrel-${versionName}.apk`;
-  assert.ok(existsSync(join(root, apk)), `缺少发布包 ${apk}`);
+  assert.ok(
+    existsSync(join(root, apk)),
+    `缺少发布包 ${apk}；按 docs/release-${versionName}.md 的发版步骤打包并生成 .sha256 后重跑`,
+  );
   assert.ok(statSync(join(root, apk)).size > 0);
   const checksumFile = `${apk}.sha256`;
   assert.ok(existsSync(join(root, checksumFile)), `缺少校验文件 ${checksumFile}`);
@@ -28,6 +31,65 @@ test('发布事实：package.json、Android versionName 与 APK 文件版本一�
   assert.ok(expected, 'SHA-256 文件需包含 64 位十六进制摘要');
   const actual = createHash('sha256').update(readFileSync(join(root, apk))).digest('hex');
   assert.equal(actual, expected);
+});
+
+test('版本号：package.json、Android、设置页与文档一致', () => {
+  const pkg = JSON.parse(read('package.json'));
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(pkg.version);
+  assert.ok(match, 'package.json version 需为 x.y.z');
+  const version = `${match[1]}.${match[2]}`;
+  const gradle = read('android/app/build.gradle');
+  const versionCode = Number(/versionCode\s+(\d+)/.exec(gradle)?.[1]);
+  assert.equal(/versionName\s+"([^"]+)"/.exec(gradle)?.[1], version);
+
+  // 设置页显示的版本来自统一常量，不写死
+  const appVersion = /APP_VERSION\s*=\s*'([^']+)'/.exec(read('src/core/version.ts'))?.[1];
+  assert.equal(appVersion, version, 'src/core/version.ts 的 APP_VERSION 需与 package.json 一致');
+  const settings = read('src/screens/SettingsScreen.tsx');
+  assert.match(settings, /\{APP_VERSION\}/, '设置页需引用 APP_VERSION');
+  assert.doesNotMatch(
+    settings,
+    /<span className="muted">\d+\.\d+<\/span>/,
+    '设置页不应写死版本号',
+  );
+
+  // 文档里的当前版本与 versionCode
+  const v = version.replace('.', '\\.');
+  const readme = read('README.md');
+  assert.match(readme, new RegExp('badge/Version-' + v + '-'), 'README 徽章需为当前版本');
+  assert.match(
+    readme,
+    new RegExp('\\*\\*当前版本：`' + v + '`（versionCode ' + versionCode + '，Android）\\*\\*'),
+    'README 需写当前版本与 versionCode',
+  );
+  const readmeEn = read('README.en.md');
+  assert.match(readmeEn, new RegExp('badge/Version-' + v + '-'), 'README.en 徽章需为当前版本');
+  assert.match(
+    readmeEn,
+    new RegExp('\\*\\*Current version: `' + v + '` \\(versionCode ' + versionCode + ', Android\\)\\*\\*'),
+    'README.en 需写当前版本与 versionCode',
+  );
+
+  const doc = read('项目文档.md');
+  assert.match(
+    doc,
+    new RegExp('源码版本：' + v + '（versionCode ' + versionCode + '）'),
+    '项目文档需写源码版本与 versionCode',
+  );
+
+  const notes = `docs/release-${version}.md`;
+  assert.ok(existsSync(join(root, notes)), `缺少发布说明 ${notes}`);
+  const notesText = read(notes);
+  assert.match(
+    notesText,
+    new RegExp('^# Little Squirrel ' + v + ' 发布说明', 'm'),
+    '发布说明标题需为当前版本',
+  );
+  assert.match(
+    notesText,
+    new RegExp('版本号：' + v + '（versionCode ' + versionCode + '）'),
+    '发布说明需写版本号与 versionCode',
+  );
 });
 
 test('应用标识：Capacitor 与 Android Gradle 使用同一个包名', () => {

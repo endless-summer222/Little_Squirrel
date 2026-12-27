@@ -3,6 +3,7 @@ import { ChevronLeft } from '../components/icons';
 import { storageEstimate } from '../core/db';
 import { loadSettings, resetSettings, saveSettings, type AppSettings } from '../core/settings';
 import { getLang, setLang } from '../core/i18n';
+import { APP_VERSION } from '../core/version';
 
 function Toggle({ on, onChange }: { on: boolean; onChange: (v: boolean) => void }) {
   return (
@@ -90,7 +91,7 @@ export function SettingsScreen({ onBack }: { onBack: () => void }) {
             </div>
             <div className="settings-row">
               <span>版本</span>
-              <span className="muted">0.11</span>
+              <span className="muted">{APP_VERSION}</span>
             </div>
           </div>
         </section>

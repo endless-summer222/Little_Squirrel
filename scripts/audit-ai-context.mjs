@@ -1,3 +1,9 @@
+/**
+ * AI 上下文审计：盘点仓库里的 Markdown，并报告两类漂移——
+ *   1. 过时断言：文档仍写着已经与代码/产物不符的说法（黑名单）
+ *   2. 关键事实：项目文档写的版本、硬限制、技术栈、目录与代码不一致
+ * 只报告，不改退出码；版本号在代码、界面与文档间的一致性由 tests/repo-facts.test.mjs 强制。
+ */
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
@@ -6,6 +12,7 @@ const read = (rel) => readFileSync(join(root, rel), 'utf8');
 const exists = (rel) => existsSync(join(root, rel));
 const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'build', 'apk', '.idea', '.gradle', '.pnpm-store']);
 const OWN_REPORT = 'docs/ai-context-audit.md';
+const PROJECT_DOC = '项目文档.md';
 
 function walk(dir, out = []) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -37,7 +44,7 @@ const ruleHits = allFiles
       lower.startsWith('.cursor/rules/') ||
       lower.includes('/.cursor/rules/') ||
       lower.includes('/.claude/skills/') ||
-      lower.includes('/skills/') && base === 'skill.md' ||
+      (lower.includes('/skills/') && base === 'skill.md') ||
       lower.endsWith('.github/copilot-instructions.md') ||
       lower.includes('/.github/instructions/')
     );
@@ -48,15 +55,10 @@ const docs = allFiles
   .filter((rel) => rel.endsWith('.md') && rel !== OWN_REPORT)
   .sort();
 
-const pkg = JSON.parse(read('package.json'));
-const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
-const hasDep = (name) => Object.hasOwn(deps, name);
-const depVersion = (name) => deps[name] ?? '';
-
 const roleOf = (rel) => {
-  if (rel === '项目文档.md') return '架构/需求/计划（AI 常读）';
+  if (rel === PROJECT_DOC) return '产品范围与现状（AI 常读）';
   if (rel.startsWith('README')) return '用户与开发说明';
-  if (rel.startsWith('docs/release-')) return '历史发布说明';
+  if (rel.startsWith('docs/release-')) return '发布说明';
   if (rel.includes('THIRD_PARTY')) return '法律声明';
   return '其他文档';
 };
@@ -79,179 +81,283 @@ for (const rel of docs) {
     roleOf(rel),
   );
 }
-console.log(`TOTAL tokens≈${totalTokens}`);
+console.log('TOTAL tokens≈' + totalTokens);
 
-console.log('\n== 3. 项目文档.md 分节成本与结论 ==');
-const doc = read('项目文档.md');
-const lines = doc.split(/\r?\n/);
-const sections = [];
-let current = { num: '卷首', title: '卷首 / 版本与变更记录', body: [] };
-for (const line of lines) {
-  const m = /^##\s+(\d+)\.\s+(.*)$/.exec(line);
-  if (m) {
-    sections.push(current);
-    current = { num: m[1], title: m[2], body: [] };
-  } else current.body.push(line);
-}
-sections.push(current);
-const verdicts = {
-  卷首: ['历史', '版本表 + 50 余条变更记录；当前约束已在 package.json / Android 配置 / APK 校验测试中'],
-  1: ['少量保留', '产品定位与“非目标”有唯一价值；尺寸等具体事实已过期'],
-  2: ['淘汰', '选型调研已过期：iro.js / magic-wand-js / fflate / Capacitor 7 均与现状不符'],
-  3: ['淘汰（以代码为准）', '实现细节大量过时；保留的纯算法不变量已进入 tests/core.test.mjs'],
-  4: ['少量保留', '硬限制已进入 src/core/limits.ts + 测试；其余验收表混有未实现/已变更条目'],
-  5: ['淘汰（以 CSS 为准）', '界面规格应读 src/styles/app.css 与屏幕组件；文字稿多处与当前 UI 不同'],
-  6: ['淘汰（以类型为准）', '接口稿与 src/core/types.ts 不一致，且存在未实现的 DocState / HistoryApi 等'],
-  7: ['淘汰', '工程目录图与仓库现状不符（render/store/ui/platform/ios/tests 子目录均不存在）'],
-  8: ['淘汰', '排期与分发策略是历史/流程信息，不是执行约束'],
-  9: ['淘汰', '计划的 Vitest/Playwright/pixelmatch 未安装；已由 node:test 测试与 npm scripts 替代'],
-  10: ['淘汰', '风险叙事重复且基于旧架构（tile、blend.ts 等）'],
-  11: ['基本淘汰', '术语/链接/构建笔记；版本与路径事实由脚本和测试校验'],
-};
-for (const s of sections) {
-  const body = s.body.join('\n');
-  const [status, reason] = verdicts[s.num] ?? ['未分类', ''];
-  console.log(`§${s.num} ${s.title}`.padEnd(42), String(estimateTokens(body)).padStart(6), status.padEnd(14), reason);
+console.log('\n== 3. 各文档分节 token（按 ## 标题） ==');
+for (const rel of docs) {
+  const sections = [];
+  let current = { title: '（卷首）', body: [] };
+  for (const line of read(rel).split(/\r?\n/)) {
+    const m = /^##\s+(.*)$/.exec(line);
+    if (m) {
+      sections.push(current);
+      current = { title: m[1], body: [] };
+    } else current.body.push(line);
+  }
+  sections.push(current);
+  const rows = sections
+    .map((s) => ({ title: s.title, tokens: estimateTokens(s.body.join('\n')) }))
+    .filter((s) => s.tokens > 0);
+  console.log(rel);
+  for (const row of rows) console.log('  ' + row.title.padEnd(40) + String(row.tokens).padStart(6));
 }
 
 console.log('\n== 4. 机械一致性检查 ==');
-const specIds = [...doc.matchAll(/^\|\s*([A-Z]{2,4}-\d+)\s*\|/gm)].map((m) => m[1]);
-const duplicateSpecIds = [...new Set(specIds.filter((id, i) => specIds.indexOf(id) !== i))];
-const duplicate81 = (doc.match(/^###\s*8\.1\s/gm) ?? []).length;
-console.log(`重复规格编号: ${duplicateSpecIds.join(', ') || '无'}`);
-console.log(`重复小节号 8.1: ${duplicate81} 次`);
+let mechIssues = 0;
+for (const rel of docs) {
+  const text = read(rel);
+  const specIds = [...text.matchAll(/^\|\s*([A-Z]{2,4}-\d+)\s*\|/gm)].map((m) => m[1]);
+  const dupIds = [...new Set(specIds.filter((id, i) => specIds.indexOf(id) !== i))];
+  const numbered = [...text.matchAll(/^#{2,4}\s*(\d+(?:\.\d+)+)\s/gm)].map((m) => m[1]);
+  const dupNumbers = [...new Set(numbered.filter((n, i) => numbered.indexOf(n) !== i))];
+  if (dupIds.length || dupNumbers.length) {
+    mechIssues += dupIds.length + dupNumbers.length;
+    console.log(
+      rel + ': 重复规格编号 ' + (dupIds.join(', ') || '无') + '；重复小节号 ' + (dupNumbers.join(', ') || '无'),
+    );
+  }
+}
+console.log(mechIssues ? '机械问题: ' + mechIssues : '未发现重复规格编号或重复小节号');
 
 console.log('\n== 5. 文档断言 vs 代码/产物事实 ==');
+const pkg = JSON.parse(read('package.json'));
+const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
+const depVersion = (name) => deps[name] ?? '';
+const majorOf = (name) => /^\D*(\d+)/.exec(depVersion(name))?.[1];
+const num = (re, src) => re.exec(src)?.[1];
+const esc = (s) => String(s).replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
+
+const limitsSrc = read('src/core/limits.ts');
 const settingsSrc = read('src/core/settings.ts');
 const projectFileSrc = read('src/core/projectFile.ts');
 const exportSrc = read('src/core/export.ts');
-const limitsSrc = read('src/core/limits.ts');
-const canvasStageSrc = read('src/components/CanvasStage.tsx');
-const coreFiles = allFiles.filter((f) => relOf(f).startsWith('src/core/') && f.endsWith('.ts'));
-const coreDomFiles = coreFiles
-  .filter((f) => /\b(document|window|HTMLCanvasElement)\b/.test(readFileSync(f, 'utf8')))
-  .map((f) => relOf(f).split('/').pop());
-const settingsUndoMB = /undoMB:\s*(\d+)/.exec(settingsSrc)?.[1];
-const settingsGridDefault = /gridDefault:\s*(true|false)/.exec(settingsSrc)?.[1];
-const canvasMin = /export const CANVAS = \{[^}]*min:\s*(\d+)/s.exec(limitsSrc)?.[1];
-const canvasMax = /export const CANVAS = \{[^}]*max:\s*(\d+)/s.exec(limitsSrc)?.[1];
+const gradleSrc = read('android/app/build.gradle');
 
-const claims = [];
-const claim = (id, section, text, stale, reality) => claims.push({ id, section, text, stale, reality });
+const CANVAS_MIN = num(/export const CANVAS = \{[^}]*min:\s*(\d+)/s, limitsSrc);
+const CANVAS_MAX = num(/export const CANVAS = \{[^}]*max:\s*(\d+)/s, limitsSrc);
+const BRUSH_MAX = num(/export const BRUSH = \{[^}]*max:\s*(\d+)/s, limitsSrc);
+const ZOOM_MIN = num(/export const ZOOM = \{[^}]*min:\s*([\d.]+)/s, limitsSrc);
+const ZOOM_MAX = num(/export const ZOOM = \{[^}]*max:\s*([\d.]+)/s, limitsSrc);
+const PALETTE_MAX = num(/export const PALETTE_MAX = (\d+)/, limitsSrc);
+const NAME_MAX = num(/export const NAME_MAX = (\d+)/, limitsSrc);
+const EXPORT_SCALES = (num(/export const EXPORT_SCALES = \[([^\]]+)\]/, limitsSrc) ?? '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+const FPS_MAX = num(/export const FPS = \{[^}]*max:\s*(\d+)/s, limitsSrc);
+const ONION_MAX = num(/export const ONION = \{[^}]*maxFrames:\s*(\d+)/s, limitsSrc);
+const ONION_OPACITY_MIN = num(/opacityMin:\s*([\d.]+)/, limitsSrc);
+const ONION_OPACITY_MAX = num(/opacityMax:\s*([\d.]+)/, limitsSrc);
+const OVERLAY_MB =
+  Number((num(/export const OVERLAY_MAX_DATA_URL = ([\d_]+)/, limitsSrc) ?? '0').replaceAll('_', '')) / 1e6;
+const UNDO_MB = num(/undoMB:\s*(\d+)/, settingsSrc);
+const EXPORT_DIR = /Documents\/[A-Za-z]+\//.exec(exportSrc)?.[0] ?? 'Documents/LittleSquirrel/';
+const versionMatch = /^(\d+)\.(\d+)\.(\d+)$/.exec(pkg.version);
+const VERSION_NAME = versionMatch ? versionMatch[1] + '.' + versionMatch[2] : pkg.version;
+const VERSION_CODE = num(/versionCode\s+(\d+)/, gradleSrc);
 
-claim(
-  'D01',
-  '卷首',
-  `文档自称“版本：v${/版本：v([\d.]+)/.exec(doc)?.[1]} 草案 / 待评审”`,
-  new RegExp(`版本：v${pkg.version}`).test(doc) === false,
-  `package.json version = ${pkg.version}；该文档是历史计划稿，不是当前状态`,
-);
-claim(
-  'D02',
-  '2.3 / 3.2',
-  '采用 iro.js、magic-wand-js、fflate',
-  ['iro.js', 'magic-wand-js', 'fflate'].some((n) => doc.includes(n)) && !['@jaames/iro', 'magic-wand-js', 'fflate'].some(hasDep),
-  `package.json dependencies: ${Object.keys(pkg.dependencies ?? {}).join(', ')}`,
-);
-claim(
-  'D03',
-  '3.2',
-  'UI = React 18 + Tailwind CSS',
-  doc.includes('React 18 + Tailwind CSS') && (!depVersion('react').includes('18') || !hasDep('tailwindcss')),
-  `react ${depVersion('react')}；tailwindcss ${hasDep('tailwindcss') ? '存在' : '不存在'}`,
-);
-claim(
-  'D04',
-  '3.2',
-  '壳 = Capacitor 7；测试 = Vitest + Playwright + pixelmatch',
-  doc.includes('Capacitor 7') && !depVersion('@capacitor/core').includes('7') && !['vitest', 'playwright', 'pixelmatch'].some(hasDep),
-  `@capacitor/core ${depVersion('@capacitor/core')}；测试框架均为 node:test（package.json 无 vitest/playwright/pixelmatch）`,
-);
-claim(
-  'D05',
-  '3.3',
-  'core 不 import React、不碰 DOM',
-  coreDomFiles.length > 0,
-  `src/core 中直接使用 document/window 的文件: ${coreDomFiles.join(', ')}；纯算法模块边界测试仅覆盖 pixels/selection/limits/transform/perfectPixel`,
-);
-claim(
-  'D06',
-  '3.9.1',
-  '.uvproj = ZIP（project.json + layers/*.png，fflate）',
-  /\.uvproj.*ZIP/.test(doc) && !projectFileSrc.includes('fflate') && projectFileSrc.includes('JSON + base64'),
-  'src/core/projectFile.ts 写 JSON（format:"pixeluv"）+ base64 像素；tests/core.test.mjs 断言文件头不是 PK',
-);
-claim(
-  'D07',
-  '3.6.3 / 4.9',
-  '历史预算默认 96MB（低端 48MB）、网格默认开',
-  doc.includes('默认 96MB') && settingsUndoMB !== '96' && settingsGridDefault === 'false',
-  `settings.ts 默认 undoMB=${settingsUndoMB}、gridDefault=${settingsGridDefault}；文档 3.6.1 自己又写 64MB`,
-);
-claim(
-  'D08',
-  '4.2 / 1.1',
-  '画布/导入范围 32×32 ~ 1024×1024',
-  doc.includes('32×32 ~ 1024×1024') && canvasMin !== '32',
-  `src/core/limits.ts 的 CANVAS.min=${canvasMin}, max=${canvasMax}；README 与当前 NewProjectSheet 均为 1~1024`,
-);
-claim(
-  'D09',
-  '4.8 IO-01',
-  'Android 导出目录 Documents/PixelUV/',
-  doc.includes('Documents/PixelUV/') && exportSrc.includes('LittleSquirrel/'),
-  'src/core/export.ts 与 projectFile.ts 写入 Documents/LittleSquirrel/',
-);
-claim(
-  'D10',
-  '3.7.3',
-  '油漆桶使用扫描线 span fill、可选 4/8 邻域与 0~2px 扩展',
-  doc.includes('扫描线填充') && !/span\s*fill|8\s*邻域/i.test(canvasStageSrc),
-  'CanvasStage.floodFill 直接调用 magicWand 的 4 邻域 BFS；没有扩展像素参数',
-);
-claim(
-  'D11',
-  '7 / 9',
-  '工程结构含 src/{render,store,ui,platform}、tests/{unit,golden,e2e}、ios/',
-  ['render/', 'store/', 'ui/', 'platform/', 'tests/', 'ios/'].some((name) => doc.includes(`├─ ${name}`)) &&
-    ['src/render', 'src/store', 'src/ui', 'src/platform', 'tests/unit', 'tests/golden', 'tests/e2e', 'ios'].some((p) => !exists(p)),
-  `实际存在: ${['src/render', 'src/store', 'src/ui', 'src/platform', 'tests/unit', 'ios'].filter(exists).join(', ') || '均不存在'}；测试在 tests/core.test.mjs、tests/repo-facts.test.mjs`,
-);
-claim(
-  'D12',
-  '11.6',
-  '调试产物 apk/PixelUV-debug.apk（约 4.2MB）',
-  doc.includes('apk/PixelUV-debug.apk') && !exists('apk/PixelUV-debug.apk'),
-  `仓库 apk/ 实际为 ${readdirSync(join(root, 'apk')).join(', ')}；tests/repo-facts.test.mjs 校验当前版本包与 SHA-256`,
-);
-claim(
-  'D13',
-  '卷首',
-  '目标平台：Android 优先，iOS 同步',
-  /iOS\s*同步/.test(doc.slice(0, 500)) && !exists('ios'),
-  '仓库只有 android/ 与 capacitor.config.ts，没有 ios/ 工程',
-);
-claim(
-  'D14',
-  '3.10 / 8.1',
-  '文档维护约定要求同步更新 README / release notes / 本文件且以代码为准',
-  doc.includes('提交时必须同步更新') && /v0\.56/.test(doc) && pkg.version === '0.11.0',
-  '本文件自身停留在 v0.56 草案且含至少 14 条与代码/产物不符的断言；约定未被执行',
-);
+/** 过时断言黑名单：出现即说明文档还停在旧事实里 */
+const banned = [
+  { re: /Tailwind/, text: 'Tailwind CSS', reality: '样式是手写 CSS，package.json 没有 tailwindcss' },
+  { re: /React 18/, text: 'React 18', reality: 'react ' + depVersion('react') },
+  { re: /Capacitor 7/, text: 'Capacitor 7', reality: '@capacitor/core ' + depVersion('@capacitor/core') },
+  {
+    re: /Vitest|Playwright|pixelmatch/,
+    text: 'Vitest / Playwright / pixelmatch',
+    reality: '测试是 node:test，package.json 没有这些依赖',
+  },
+  {
+    re: /iro\.js|magic-wand-js|fflate/,
+    text: 'iro.js / magic-wand-js / fflate',
+    reality: '色轮、魔棒、工程文件都是自研 TypeScript，不在依赖里',
+  },
+  {
+    re: /\.uvproj[^\n]*ZIP|ZIP[^\n]*\.uvproj/,
+    text: '.uvproj = ZIP',
+    reality: 'projectFile.ts 写 JSON + base64 像素',
+  },
+  { re: /Documents\/PixelUV\//, text: 'Documents/PixelUV/', reality: '导出目录是 ' + EXPORT_DIR },
+  {
+    re: /32×32\s*~\s*1024×1024/,
+    text: '画布 32×32 ~ 1024×1024',
+    reality: 'CANVAS ' + CANVAS_MIN + '~' + CANVAS_MAX,
+  },
+  { re: /PixelUV-debug\.apk/, text: 'apk/PixelUV-debug.apk', reality: '该产物不存在' },
+  { re: /iOS\s*同步/, text: 'iOS 同步', reality: '仓库没有 ios/ 工程' },
+  { re: /默认\s*96MB/, text: '撤销预算默认 96MB', reality: 'settings.ts 默认 undoMB=' + UNDO_MB },
+  {
+    re: /RLE\s*压缩|快照\s*\+\s*RLE|tile\s*\+\s*RLE/,
+    text: '撤销使用 RLE',
+    reality: '撤销是整层/整文档快照，没有做 RLE',
+  },
+  {
+    re: /扫描线/,
+    text: '油漆桶扫描线填充',
+    reality: 'CanvasStage.floodFill 调用 magicWand 的 4 邻域 BFS',
+  },
+  { re: /草案|待评审/, text: '草案 / 待评审', reality: '项目文档是当前现状说明，不是计划稿' },
+];
 
-const staleClaims = claims.filter((c) => c.stale);
-for (const c of claims) {
-  console.log(`${c.stale ? 'STALE' : 'OK   '} ${c.id} §${c.section} ${c.text}`);
-  if (c.stale) console.log(`      reality: ${c.reality}`);
+const hits = [];
+for (const rel of docs) {
+  const text = read(rel);
+  for (const item of banned) {
+    if (item.re.test(text)) hits.push({ rel, text: item.text, reality: item.reality });
+  }
 }
-console.log(`stale claims: ${staleClaims.length}/${claims.length}`);
+for (const hit of hits) {
+  console.log('STALE ' + hit.rel + '  ' + hit.text);
+  console.log('      reality: ' + hit.reality);
+}
+
+/** 关键事实：项目文档写的值必须能从代码里读出来 */
+const facts = [];
+const fact = (id, text, ok, reality) => facts.push({ id, text, ok, reality });
+
+if (exists(PROJECT_DOC)) {
+  const doc = read(PROJECT_DOC);
+  fact(
+    'F01',
+    '源码版本与 versionCode',
+    new RegExp('源码版本：' + esc(VERSION_NAME) + '（versionCode ' + VERSION_CODE + '）').test(doc),
+    'package.json ' + pkg.version + '，gradle versionCode ' + VERSION_CODE,
+  );
+  fact('F02', '画布范围', doc.includes('1~' + CANVAS_MAX), 'CANVAS ' + CANVAS_MIN + '~' + CANVAS_MAX);
+  fact('F03', '笔刷范围', doc.includes('1~' + BRUSH_MAX + ' px'), 'BRUSH 1~' + BRUSH_MAX);
+  fact('F04', '缩放范围', doc.includes(ZOOM_MIN + '×~' + ZOOM_MAX + '×'), 'ZOOM ' + ZOOM_MIN + '~' + ZOOM_MAX);
+  fact('F05', '色板上限', doc.includes(PALETTE_MAX + ' 色'), 'PALETTE_MAX ' + PALETTE_MAX);
+  fact('F06', '名称上限', doc.includes(NAME_MAX + ' 字'), 'NAME_MAX ' + NAME_MAX);
+  fact(
+    'F07',
+    '导出倍率',
+    doc.includes(EXPORT_SCALES.map((s) => s + '×').join('、')),
+    'EXPORT_SCALES ' + EXPORT_SCALES.join(','),
+  );
+  fact('F08', '帧率范围', doc.includes('1~' + FPS_MAX + ' fps'), 'FPS 1~' + FPS_MAX);
+  fact('F09', '洋葱皮帧数', doc.includes('≤' + ONION_MAX + ' 帧'), 'ONION.maxFrames ' + ONION_MAX);
+  fact(
+    'F10',
+    '洋葱皮透明度',
+    doc.includes(ONION_OPACITY_MIN + '~' + ONION_OPACITY_MAX),
+    'ONION ' + ONION_OPACITY_MIN + '~' + ONION_OPACITY_MAX,
+  );
+  fact('F11', '参考底图上限', doc.includes(OVERLAY_MB + ' MB'), 'OVERLAY_MAX_DATA_URL ' + OVERLAY_MB + ' MB');
+  fact('F12', '撤销字节预算', doc.includes('默认 ' + UNDO_MB + 'MB'), 'settings.ts undoMB ' + UNDO_MB);
+  fact('F13', '导出目录', doc.includes(EXPORT_DIR), 'export.ts ' + EXPORT_DIR);
+  fact(
+    'F14',
+    '工程文件格式',
+    doc.includes('JSON + base64') && projectFileSrc.includes('JSON + base64'),
+    'projectFile.ts 写 JSON + base64 像素',
+  );
+
+  const stack = [
+    ['React', 'react', /React (\d+)/],
+    ['Vite', 'vite', /Vite (\d+)/],
+    ['zustand', 'zustand', /zustand (\d+)/],
+    ['Capacitor', '@capacitor/core', /Capacitor (\d+)/],
+  ];
+  stack.forEach(([label, dep, re], index) => {
+    const mentioned = re.exec(doc)?.[1];
+    fact(
+      'F' + (15 + index),
+      label + ' 主版本',
+      mentioned === majorOf(dep),
+      '文档写 ' + (mentioned ?? '未提及') + '，' + dep + ' ' + depVersion(dep),
+    );
+  });
+  const tsDoc = /TypeScript (\d+\.\d+)/.exec(doc)?.[1];
+  const tsDep = /^\D*(\d+\.\d+)/.exec(depVersion('typescript'))?.[1];
+  fact('F19', 'TypeScript 版本', tsDoc === tsDep, '文档写 ' + (tsDoc ?? '未提及') + '，typescript ' + depVersion('typescript'));
+
+  const expectedDirs = [
+    'src/core',
+    'src/components',
+    'src/screens',
+    'src/state',
+    'src/workers',
+    'src/styles',
+    'android',
+    'docs',
+    'tests',
+    'scripts',
+  ];
+  const missingDirs = expectedDirs.filter((dir) => !exists(dir));
+  const unlisted = expectedDirs.filter((dir) => {
+    const base = dir.split('/').pop();
+    return !doc.includes(dir) && !new RegExp('[├└]─\\s*' + base + '/').test(doc);
+  });
+  fact(
+    'F20',
+    '目录结构',
+    missingDirs.length === 0 && unlisted.length === 0,
+    '缺失目录: ' + (missingDirs.join(', ') || '无') + '；文档未列: ' + (unlisted.join(', ') || '无'),
+  );
+
+  const ghostDirs = [
+    'src/render',
+    'src/store',
+    'src/ui',
+    'src/platform',
+    'tests/unit',
+    'tests/golden',
+    'tests/e2e',
+    'ios',
+  ].filter((dir) => !exists(dir) && new RegExp('^[\\s├└│]*' + esc(dir) + '[/\\s]', 'm').test(doc));
+  fact('F21', '不存在的目录', ghostDirs.length === 0, '文档提到但不存在: ' + (ghostDirs.join(', ') || '无'));
+  fact('F22', '测试框架', doc.includes('node:test') && exists('tests/core.test.mjs'), 'tests/core.test.mjs、tests/repo-facts.test.mjs');
+  fact('F23', '目标平台', doc.includes('仅 Android') && !exists('ios'), '仓库没有 ios/ 工程');
+} else {
+  console.log('未找到 ' + PROJECT_DOC + '，跳过关键事实检查');
+}
+
+const badgeRe = new RegExp('badge/Version-' + esc(VERSION_NAME) + '-');
+fact('F24', 'README 徽章版本', badgeRe.test(read('README.md')) && badgeRe.test(read('README.en.md')), 'package.json ' + pkg.version);
+const notes = 'docs/release-' + VERSION_NAME + '.md';
+fact(
+  'F25',
+  '发布说明',
+  exists(notes) && read(notes).includes('版本号：' + VERSION_NAME + '（versionCode ' + VERSION_CODE + '）'),
+  notes,
+);
+
+for (const f of facts) {
+  console.log((f.ok ? 'OK   ' : 'STALE ') + f.id + ' ' + f.text);
+  if (!f.ok) console.log('      reality: ' + f.reality);
+}
+const staleCount = hits.length + facts.filter((f) => !f.ok).length;
+console.log('stale claims: ' + staleCount + '/' + (hits.length + facts.length));
 
 const testFiles = allFiles.map(relOf).filter((rel) => /^tests\/.*\.test\.mjs$/.test(rel));
-const testCount = testFiles.reduce(
-  (n, rel) => n + (read(rel).match(/^test\(/gm) ?? []).length,
-  0,
-);
+const testCount = testFiles.reduce((n, rel) => n + (read(rel).match(/^test\(/gm) ?? []).length, 0);
 console.log('\n== 6. 已转换为可执行检查的事实 ==');
-console.log(`测试文件: ${testFiles.join(', ')}；用例总数: ${testCount}`);
-console.log(`npm scripts: ${Object.keys(pkg.scripts ?? {}).join(', ')}`);
-console.log(`limits.ts 常量: CANVAS(${canvasMin}~${canvasMax}), BRUSH, ZOOM, PALETTE_MAX, NAME_MAX, EXPORT_SCALES`);
+console.log('测试文件: ' + testFiles.join(', ') + '；用例总数: ' + testCount);
+console.log('npm scripts: ' + Object.keys(pkg.scripts ?? {}).join(', '));
+console.log(
+  '版本号一致性: package.json / android/app/build.gradle / src/core/version.ts / README / 项目文档 / ' +
+    notes +
+    '（tests/repo-facts.test.mjs）',
+);
+console.log(
+  'limits.ts 常量: CANVAS(' +
+    CANVAS_MIN +
+    '~' +
+    CANVAS_MAX +
+    '), BRUSH(1~' +
+    BRUSH_MAX +
+    '), ZOOM(' +
+    ZOOM_MIN +
+    '~' +
+    ZOOM_MAX +
+    '), PALETTE_MAX ' +
+    PALETTE_MAX +
+    ', NAME_MAX ' +
+    NAME_MAX +
+    ', EXPORT_SCALES ' +
+    EXPORT_SCALES.join('/') +
+    ', FPS(1~' +
+    FPS_MAX +
+    '), ONION(≤' +
+    ONION_MAX +
+    ')',
+);
