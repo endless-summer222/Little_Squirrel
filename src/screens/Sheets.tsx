@@ -9,7 +9,8 @@ import {
   PALETTE_MAX,
   clampCanvasSize,
 } from '../core/limits';
-import type { BlendMode, Layer, LayerGroup, OnionSettings } from '../core/types';
+import type { BlendMode, Layer, LayerGroup, OnionSettings, Overlay } from '../core/types';
+import { scaleToSlider, sliderToScale } from '../core/reference';
 import { useApp } from '../state/useApp';
 import { ColorWheel } from '../components/ColorWheel';
 import {
@@ -917,9 +918,6 @@ export function LayersSheet({
             document.body,
           );
         })()}
-      <p className="muted" style={{ margin: '4px 0 0' }}>
-        拖动图层手柄排序；拖到文件夹行可移入；点文件夹折叠/展开。
-      </p>
     </Sheet>
   );
 }
@@ -1074,9 +1072,6 @@ export function GridSheet({
           />
         </label>
       </div>
-      <p className="muted" style={{ margin: '12px 0 0' }}>
-        网络视图在任何缩放下都显示，颜色固定青色、比像素分隔线略粗。
-      </p>
     </Sheet>
   );
 }
@@ -1301,18 +1296,22 @@ export function OnionSheet({
 export function OverlaySheet({
   overlay,
   onImport,
-  onToggle,
-  onOpacity,
+  onPatch,
+  onFit,
   onRemove,
   onError,
 }: {
-  overlay?: { dataUrl: string; opacity: number; visible: boolean };
-  onImport: (dataUrl: string) => void;
-  onToggle: () => void;
-  onOpacity: (v: number) => void;
+  overlay?: Overlay;
+  onImport: (dataUrl: string, imgW: number, imgH: number) => void;
+  onPatch: (patch: Partial<Overlay>) => void;
+  onFit: () => void;
   onRemove: () => void;
   onError?: (message: string) => void;
 }) {
+  const locked = overlay?.locked !== false;
+  const scale = overlay?.scale ?? 1;
+  const scalePct = scale * 100;
+  const scaleText = scalePct >= 10 ? `${Math.round(scalePct)}%` : `${scalePct.toFixed(1)}%`;
   return (
     <Sheet title="参考底图">
       {overlay ? (
@@ -1329,8 +1328,37 @@ export function OverlaySheet({
           />
           <div className="row">
             <span>显示</span>
-            <button className="chipbtn" onClick={onToggle}>
+            <button className="chipbtn" onClick={() => onPatch({ visible: !overlay.visible })}>
               {overlay.visible ? '已显示' : '已隐藏'}
+            </button>
+          </div>
+          <div className="row">
+            <span>层级</span>
+            <div className="onion-counts">
+              <button
+                className={`chipbtn ${overlay.z !== 'above' ? 'on' : ''}`}
+                aria-pressed={overlay.z !== 'above'}
+                onClick={() => onPatch({ z: 'below' })}
+              >
+                画布下方
+              </button>
+              <button
+                className={`chipbtn ${overlay.z === 'above' ? 'on' : ''}`}
+                aria-pressed={overlay.z === 'above'}
+                onClick={() => onPatch({ z: 'above' })}
+              >
+                画布上方
+              </button>
+            </div>
+          </div>
+          <div className="row">
+            <span>固定</span>
+            <button
+              className={`chipbtn ${locked ? 'on' : ''}`}
+              aria-pressed={locked}
+              onClick={() => onPatch({ locked: !locked })}
+            >
+              {locked ? '已固定' : '固定参考图'}
             </button>
           </div>
           <div className="slider-line">
@@ -1340,9 +1368,29 @@ export function OverlaySheet({
               min={0}
               max={100}
               value={Math.round(overlay.opacity * 100)}
-              onChange={(e) => onOpacity(Number(e.target.value) / 100)}
+              onChange={(e) => onPatch({ opacity: Number(e.target.value) / 100 })}
+              aria-label="透明度"
             />
             <span className="sval">{Math.round(overlay.opacity * 100)}%</span>
+          </div>
+          <div className="slider-line">
+            <span className="slabel">缩放</span>
+            <input
+              type="range"
+              min={0}
+              max={1000}
+              disabled={locked}
+              value={scaleToSlider(scale)}
+              onChange={(e) => onPatch({ scale: sliderToScale(Number(e.target.value)) })}
+              aria-label="缩放参考图"
+            />
+            <span className="sval">{scaleText}</span>
+          </div>
+          <div className="row">
+            <span>位置</span>
+            <button className="chipbtn" disabled={locked} onClick={onFit}>
+              适配画布
+            </button>
           </div>
           <button className="chipbtn danger" onClick={onRemove} style={{ marginTop: 8 }}>
             移除底图
@@ -1390,7 +1438,7 @@ export function OverlaySheet({
                 if (dataUrl.length > OVERLAY_MAX_DATA_URL) {
                   onError?.('参考底图过大（超过 1.5MB），请压缩或缩小图片后再试');
                 } else {
-                  onImport(dataUrl);
+                  onImport(dataUrl, w, h);
                 }
               }
               URL.revokeObjectURL(url);

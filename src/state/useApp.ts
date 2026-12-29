@@ -12,6 +12,7 @@ import {
   normalizeOnion,
   syncLegacyProject,
 } from '../core/frames';
+import { normalizeOverlay } from '../core/reference';
 import {
   deleteProjects,
   loadProjects,
@@ -191,8 +192,10 @@ function normalize(p: Project & { size?: number }): Project {
             p.pixels ?? new Uint8ClampedArray(width * height * 4),
           ),
         ];
+  const overlay = normalizeOverlay(p.overlay);
   const withLayers: Project = {
     ...base,
+    overlay,
     layers: legacyLayers,
     groups: p.groups ?? [],
     activeLayerId: p.activeLayerId ?? legacyLayers[0].id,

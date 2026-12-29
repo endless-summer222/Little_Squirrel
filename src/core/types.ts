@@ -65,6 +65,15 @@ export interface Overlay {
   dataUrl: string;
   opacity: number;
   visible: boolean;
+  /** 画布坐标系下的左上角位置（可超出画布） */
+  x?: number;
+  y?: number;
+  /** 缩放：1 = 参考图 1 像素对画布 1 像素 */
+  scale?: number;
+  /** 固定后不再接收拖动/缩放，可直接在画布上绘制 */
+  locked?: boolean;
+  /** 与绘制板的层级：画布下方或上方 */
+  z?: 'below' | 'above';
 }
 
 export interface Project {

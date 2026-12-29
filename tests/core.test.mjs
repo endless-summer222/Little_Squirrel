@@ -39,6 +39,7 @@ before(async () => {
     dates: '/src/core/dates.ts',
     trash: '/src/core/trash.ts',
     crop: '/src/core/crop.ts',
+    reference: '/src/core/reference.ts',
     perfectPixel: '/src/core/perfectPixel.ts',
     i18n: '/src/core/i18n.ts',
   };
@@ -874,4 +875,44 @@ test('crop: 裁剪框拖动、缩放、锚点与缓冲拷贝', () => {
   const grown = c.cropBuffer(src, 4, 4, { x: -1, y: -1, w: 2, h: 2 }, [9, 9, 9, 9]);
   assert.deepEqual(px(grown, 2, 0, 0), [9, 9, 9, 9]);
   assert.deepEqual(px(grown, 2, 1, 1), [1, 0, 0, 255]);
+});
+
+test('reference: 参考图适配画布、旧工程默认固定、层级与缩放滑杆', () => {
+  const r = mod.reference;
+  // 适配画布：等比完整显示并居中
+  const fit = r.fitReference(200, 100, 64, 64);
+  assert.equal(fit.scale, 0.32);
+  assert.equal(fit.x, 0);
+  assert.equal(fit.y, 16);
+  assert.equal(r.clampRefScale(0), r.REF_SCALE_MIN);
+  assert.equal(r.clampRefScale(1e9), r.REF_SCALE_MAX);
+
+  // 旧工程没有 x/y/scale/locked/z：保持旧行为（左上 1:1、已固定、在画布下方）
+  const legacy = r.normalizeOverlay({ dataUrl: 'data:image/png;base64,AA', opacity: 0.4, visible: true });
+  assert.deepEqual(
+    [legacy.x, legacy.y, legacy.scale, legacy.locked, legacy.z],
+    [0, 0, 1, true, 'below'],
+  );
+
+  // 新导入：可编辑、可放到画布上方，不透明度与缩放被钳制
+  const fresh = r.normalizeOverlay({
+    dataUrl: 'data:image/png;base64,AA',
+    opacity: 2,
+    visible: false,
+    locked: false,
+    z: 'above',
+    x: -4.5,
+    y: 8,
+    scale: 2,
+  });
+  assert.deepEqual(
+    [fresh.opacity, fresh.visible, fresh.locked, fresh.z, fresh.x, fresh.y, fresh.scale],
+    [1, false, false, 'above', -4.5, 8, 2],
+  );
+  assert.equal(r.normalizeOverlay(undefined), undefined);
+
+  // 滑杆是对数刻度，往返误差在 1% 内
+  for (const s of [0.001, 0.32, 1, 3.7, 16]) {
+    assert.ok(Math.abs(r.sliderToScale(r.scaleToSlider(s)) - s) / s < 0.01);
+  }
 });

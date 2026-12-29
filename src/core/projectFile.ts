@@ -1,7 +1,15 @@
 import { CANVAS, FPS } from './limits';
 import { ensureFrames, normalizeOnion, syncLegacyProject } from './frames';
+import { normalizeOverlay } from './reference';
 import { nowTimestamp } from './dates';
-import { BLEND_MODES, type Frame, type Layer, type LayerGroup, type Project } from './types';
+import {
+  BLEND_MODES,
+  type Frame,
+  type Layer,
+  type LayerGroup,
+  type Overlay,
+  type Project,
+} from './types';
 
 const BLEND_SET: ReadonlySet<string> = new Set(BLEND_MODES);
 
@@ -263,6 +271,7 @@ export function parseProject(text: string): Project {
 
   const base = {
     ...p,
+    overlay: normalizeOverlay(isRecord(p.overlay) ? (p.overlay as unknown as Overlay) : undefined),
     id: p.id,
     name: typeof p.name === 'string' && p.name.trim() ? p.name : '未命名工程',
     kind: p.kind === 'folder' ? 'folder' : 'file',

@@ -20,6 +20,7 @@ import type { CropRect } from '../core/crop';
 import { CropOverlay } from './CropOverlay';
 import { boundsOf, magicWand, pointInSelection, weightMask, type Selection } from '../core/selection';
 import { clampZoom } from '../core/limits';
+import { clampRefScale } from '../core/reference';
 
 export type SelectShape =
   | { kind: 'rect'; rect: Rect }
@@ -79,6 +80,22 @@ interface Props {
   tileY: boolean;
   /** 洋葱皮残影，只用于显示，不参与导出 */
   onionLayers: { canvas: HTMLCanvasElement; alpha: number }[];
+  /**
+   * 独立参考图：画在绘制板之外，不进入画布像素与导出。
+   * 未固定时单指拖动/拖角缩放参考图（期间不落笔）；固定后不接收手势。
+   */
+  reference?: {
+    image: HTMLImageElement;
+    x: number;
+    y: number;
+    scale: number;
+    opacity: number;
+    visible: boolean;
+    locked: boolean;
+    z: 'below' | 'above';
+    onChange: (t: { x: number; y: number; scale: number }) => void;
+    onCommit?: (t: { x: number; y: number; scale: number }) => void;
+  } | null;
   /** 播放序列帧时暂停画布编辑 */
   playing: boolean;
   /** 画布调整中的裁剪框；非空时单指不落笔，只保留平移与双指缩放 */
@@ -156,6 +173,7 @@ export function CanvasStage({
   tileX,
   tileY,
   onionLayers,
+  reference,
   playing,
   crop,
   onSelectShape,
@@ -202,6 +220,42 @@ export function CanvasStage({
     px: number;
     py: number;
   } | null>(null);
+  const refDrag = useRef<
+    | {
+        kind: 'move';
+        startX: number;
+        startY: number;
+        x0: number;
+        y0: number;
+        last: { x: number; y: number; scale: number };
+      }
+    | {
+        kind: 'scale';
+        corner: number;
+        ax: number;
+        ay: number;
+        dx0: number;
+        dy0: number;
+        len2: number;
+        s0: number;
+        last: { x: number; y: number; scale: number };
+      }
+    | null
+  >(null);
+
+  const refEditable =
+    !!reference &&
+    reference.visible &&
+    !reference.locked &&
+    !crop &&
+    !playing &&
+    !(transformCorners && transformCorners.length === 4);
+
+  const refImageSize = (img: HTMLImageElement) => {
+    const w = img.naturalWidth || img.width || 0;
+    const h = img.naturalHeight || img.height || 0;
+    return { w, h };
+  };
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -252,6 +306,24 @@ export function CanvasStage({
       }
     }
 
+    // 参考图是独立对象：不画进 source（画布像素），只在视口里按自己的位置/缩放叠加
+    const ref = reference && reference.visible ? reference : null;
+    const refSize = ref ? refImageSize(ref.image) : { w: 0, h: 0 };
+    const refReady = !!ref && refSize.w > 0 && refSize.h > 0;
+    const refX = ref ? pan.x + ref.x * zoom : 0;
+    const refY = ref ? pan.y + ref.y * zoom : 0;
+    const refW = refReady && ref ? refSize.w * ref.scale * zoom : 0;
+    const refH = refReady && ref ? refSize.h * ref.scale * zoom : 0;
+    const paintReference = () => {
+      if (!refReady || !ref) return;
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.globalAlpha = ref.opacity;
+      ctx.drawImage(ref.image, refX, refY, refW, refH);
+      ctx.restore();
+    };
+    if (refReady && ref && ref.z === 'below') paintReference();
+
     // 纹理：平铺时用 pattern 沿开启的轴重复，未平铺时只画主画布可见区域
     ctx.imageSmoothingEnabled = false;
     if (tileX || tileY) {
@@ -297,6 +369,8 @@ export function CanvasStage({
       }
       ctx.restore();
     }
+
+    if (refReady && ref && ref.z === 'above') paintReference();
 
     // 边框
     ctx.strokeStyle = 'rgba(255,255,255,0.14)';
@@ -403,7 +477,33 @@ export function CanvasStage({
       }
       ctx.globalAlpha = 1;
     }
-  }, [source, width, height, zoom, pan, viewport, selection, selPath, selTool, selOffset, shape, ants, gridColor, gridOn, gridStep, transformCorners, tileX, tileY, onionLayers]);
+
+    // 未固定的参考图：显示选框与四角缩放手柄（不改画布像素）
+    if (refReady && ref && !ref.locked && !crop && !transformCorners && !playing) {
+      ctx.save();
+      ctx.strokeStyle = '#9DFFEB';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([6, 4]);
+      ctx.strokeRect(refX, refY, refW, refH);
+      ctx.setLineDash([]);
+      const handles = [
+        [refX, refY],
+        [refX + refW, refY],
+        [refX + refW, refY + refH],
+        [refX, refY + refH],
+      ];
+      for (const [hx, hy] of handles) {
+        ctx.beginPath();
+        ctx.arc(hx, hy, 8, 0, Math.PI * 2);
+        ctx.fillStyle = '#9DFFEB';
+        ctx.fill();
+        ctx.strokeStyle = '#08211c';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }, [source, width, height, zoom, pan, viewport, selection, selPath, selTool, selOffset, shape, ants, gridColor, gridOn, gridStep, transformCorners, tileX, tileY, onionLayers, reference, crop, playing]);
 
   useEffect(() => {
     draw();
@@ -623,7 +723,7 @@ export function CanvasStage({
       window.clearTimeout(g.longTimer);
     }
 
-    if (pointers.current.size === 1 && hand) {
+    if (pointers.current.size === 1 && hand && !refEditable) {
       gesture.current.startX = e.clientX;
       gesture.current.startY = e.clientY;
       return;
@@ -662,6 +762,11 @@ export function CanvasStage({
       last.current = null;
       // 双指缩放/平移取消未完成的选区绘制，避免抬起一根手指时误提交
       setShape(null);
+      if (refDrag.current) {
+        const rd = refDrag.current;
+        refDrag.current = null;
+        reference?.onCommit?.(rd.last);
+      }
       if (moving.current) {
         moving.current = null;
         onMoveEnd();
@@ -702,6 +807,71 @@ export function CanvasStage({
       }
       // 变换进行中：只允许拖角点或拖整体，其余指针输入一律忽略，
       // 避免误触新建选区、落笔或取色把正在预览的变换状态打乱
+      return;
+    }
+
+    if (refEditable && reference) {
+      // 未固定的参考图：单指拖动移动，拖四角等比缩放；期间不落笔
+      window.clearTimeout(gesture.current.longTimer);
+      gesture.current.longFired = false;
+      gesture.current.moved = true;
+      const r = wrapRef.current?.getBoundingClientRect();
+      if (r) {
+        const sx = e.clientX - r.left;
+        const sy = e.clientY - r.top;
+        const size = refImageSize(reference.image);
+        const dw = size.w * reference.scale;
+        const dh = size.h * reference.scale;
+        const rect = [
+          { x: reference.x, y: reference.y },
+          { x: reference.x + dw, y: reference.y },
+          { x: reference.x + dw, y: reference.y + dh },
+          { x: reference.x, y: reference.y + dh },
+        ];
+        let best = -1;
+        let bestD = 24;
+        for (let i = 0; i < rect.length; i += 1) {
+          const d = Math.hypot(
+            pan.x + rect[i].x * zoom - sx,
+            pan.y + rect[i].y * zoom - sy,
+          );
+          if (d < bestD) {
+            bestD = d;
+            best = i;
+          }
+        }
+        if (best >= 0) {
+          const c = rect[best];
+          const a = rect[(best + 2) % 4];
+          const dx0 = c.x - a.x;
+          const dy0 = c.y - a.y;
+          refDrag.current = {
+            kind: 'scale',
+            corner: best,
+            ax: a.x,
+            ay: a.y,
+            dx0,
+            dy0,
+            len2: Math.max(1e-9, dx0 * dx0 + dy0 * dy0),
+            s0: reference.scale,
+            last: { x: reference.x, y: reference.y, scale: reference.scale },
+          };
+        } else if (
+          sx >= pan.x + rect[0].x * zoom &&
+          sx <= pan.x + rect[1].x * zoom &&
+          sy >= pan.y + rect[0].y * zoom &&
+          sy <= pan.y + rect[2].y * zoom
+        ) {
+          refDrag.current = {
+            kind: 'move',
+            startX: e.clientX,
+            startY: e.clientY,
+            x0: reference.x,
+            y0: reference.y,
+            last: { x: reference.x, y: reference.y, scale: reference.scale },
+          };
+        }
+      }
       return;
     }
 
@@ -806,6 +976,48 @@ export function CanvasStage({
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (playing) return;
     if (!pointers.current.has(e.pointerId)) return;
+    if (refDrag.current && reference) {
+      const rd = refDrag.current;
+      const r = wrapRef.current?.getBoundingClientRect();
+      if (r && pointers.current.size === 1) {
+        const size = refImageSize(reference.image);
+        let last = rd.last;
+        if (rd.kind === 'move') {
+          last = {
+            x: rd.x0 + (e.clientX - rd.startX) / zoom,
+            y: rd.y0 + (e.clientY - rd.startY) / zoom,
+            scale: rd.last.scale,
+          };
+        } else {
+          const px = (e.clientX - r.left - pan.x) / zoom;
+          const py = (e.clientY - r.top - pan.y) / zoom;
+          const t = ((px - rd.ax) * rd.dx0 + (py - rd.ay) * rd.dy0) / rd.len2;
+          const s = clampRefScale(rd.s0 * t);
+          const w = size.w * s;
+          const h = size.h * s;
+          let x: number;
+          let y: number;
+          if (rd.corner === 0) {
+            x = rd.ax - w;
+            y = rd.ay - h;
+          } else if (rd.corner === 1) {
+            x = rd.ax;
+            y = rd.ay - h;
+          } else if (rd.corner === 2) {
+            x = rd.ax;
+            y = rd.ay;
+          } else {
+            x = rd.ax - w;
+            y = rd.ay;
+          }
+          last = { x, y, scale: s };
+        }
+        rd.last = last;
+        reference.onChange(last);
+      }
+      pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      return;
+    }
     if (tfDrag.current) {
       const d = tfDrag.current;
       if (d.kind === 'corner') {
@@ -898,6 +1110,11 @@ export function CanvasStage({
 
   const endPointer = (e: ReactPointerEvent<HTMLDivElement>) => {
     tfDrag.current = null;
+    if (refDrag.current) {
+      const rd = refDrag.current;
+      refDrag.current = null;
+      reference?.onCommit?.(rd.last);
+    }
     if (crop) {
       // 画布调整中不触发双击缩放、长按取色与多指撤销
       pointers.current.delete(e.pointerId);

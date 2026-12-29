@@ -372,57 +372,6 @@ button {
   color: var(--text-2);
 }
 
-.page-dots {
-  position: absolute;
-  left: 50%;
-  bottom: calc(88px + env(safe-area-inset-bottom));
-  width: 44px;
-  height: 6px;
-  margin-left: -22px;
-  z-index: 19;
-  pointer-events: none;
-}
-
-.page-dot {
-  position: absolute;
-  top: 0;
-  width: 18px;
-  height: 6px;
-  display: grid;
-  place-items: center;
-}
-
-.page-dot::before {
-  content: '';
-  width: 6px;
-  height: 6px;
-  border-radius: 3px;
-  background: rgba(255, 255, 255, 0.28);
-}
-
-.page-dot:first-child {
-  left: 0;
-}
-
-.page-dot:nth-child(2) {
-  left: 26px;
-}
-
-.page-pill {
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 18px;
-  height: 6px;
-  border-radius: 3px;
-  background: var(--blue);
-  transition: transform 260ms var(--ease);
-}
-
-.page-pill.other {
-  transform: translateX(26px);
-}
-
 /* ---------- 打开/关闭工程的共享元素转场 ---------- */
 
 /* 节奏只写在这里：转场层按同名变量取时长，样式与计时不会各走各的 */
@@ -644,6 +593,25 @@ button {
   transform: scale(0.96);
 }
 
+.ref-pin-btn {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  z-index: 5;
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 15px;
+  background: var(--green);
+  color: var(--accent-ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ref-pin-btn:active {
+  transform: translateX(-50%) scale(0.96);
+}
+
 .frame-dock {
   flex: none;
   background: var(--bar);
@@ -779,18 +747,20 @@ button {
 
 .frame-btn {
   flex: none;
+  width: 28px;
   height: 28px;
-  padding: 0 9px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
   border-radius: 8px;
-  background: #2c2c31;
+  background: transparent;
   color: #dcdce0;
-  font-size: 11px;
-  font-weight: 600;
 }
 
 .frame-btn.on {
-  background: var(--green);
-  color: var(--accent-ink);
+  color: var(--green);
 }
 
 .frame-btn.danger {

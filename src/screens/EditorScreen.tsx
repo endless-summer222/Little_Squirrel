@@ -30,13 +30,17 @@ import {
   Close,
   Dropper,
   Eraser,
+  Gear,
   Help,
   LayersIcon,
   More,
+  Onion,
   Marquee,
   Pencil,
+  Plus,
   Redo,
   Sparkles,
+  Trash,
   Undo,
 } from '../components/icons';
 import { adjustPixel, cloneBuffer, parseHex, toHex } from '../core/pixels';
@@ -50,6 +54,7 @@ import {
   clampName,
   clampZoom,
 } from '../core/limits';
+import { fitReference, normalizeOverlay } from '../core/reference';
 import {
   BLEND_TO_GCO,
   activeLayer,
@@ -351,8 +356,18 @@ export function EditorScreen() {
   paletteRef.current = palette;
 
   const [groups, setGroups] = useState<LayerGroup[]>(() => initialFrame.groups ?? []);
-  const [overlay, setOverlay] = useState<OverlayData | undefined>(project?.overlay);
+  const [overlay, setOverlay] = useState<OverlayData | undefined>(() => normalizeOverlay(project?.overlay));
+  const overlayRef = useRef<OverlayData | undefined>(overlay);
+  overlayRef.current = overlay;
   const overlayImg = useRef<HTMLImageElement | null>(null);
+  const setOverlayState = (next: OverlayData | undefined) => {
+    overlayRef.current = next;
+    setOverlay(next);
+  };
+  const persistOverlay = (next: OverlayData | undefined) => {
+    setOverlayState(next);
+    if (project) updateProjectOverlay(project.id, next);
+  };
   const layersRef = useRef(layers);
   layersRef.current = layers;
   const activeIdRef = useRef(activeId);
@@ -697,21 +712,6 @@ export function EditorScreen() {
       ctx.fillStyle = bgColorRef.current;
       ctx.fillRect(rect.x, rect.y, rect.w, rect.h);
     }
-    if (overlay?.visible && overlayImg.current?.complete) {
-      ctx.globalAlpha = overlay.opacity;
-      ctx.drawImage(
-        overlayImg.current,
-        rect.x,
-        rect.y,
-        rect.w,
-        rect.h,
-        rect.x,
-        rect.y,
-        rect.w,
-        rect.h,
-      );
-      ctx.globalAlpha = 1;
-    }
     let clipBase: Layer | null = null;
     for (let i = list.length - 1; i >= 0; i -= 1) {
       const layer = list[i];
@@ -814,22 +814,23 @@ export function EditorScreen() {
   useEffect(() => {
     if (!overlay?.dataUrl) {
       overlayImg.current = null;
-      rebuild(layersRef.current);
       return;
     }
+    overlayImg.current = null;
+    let cancelled = false;
     const img = new Image();
     img.onload = () => {
+      if (cancelled) return;
       overlayImg.current = img;
-      rebuild(layersRef.current);
+      // 参考图不在 composite 里，触发一次视口重绘
+      setVersion((v) => v + 1);
     };
     img.src = overlay.dataUrl;
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [overlay?.dataUrl]);
-
-  useEffect(() => {
-    rebuild(layersRef.current);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [overlay?.visible, overlay?.opacity]);
 
   const applyDoc = (next: Layer[], nextActive: string) => {
     setLayers(next);
@@ -2777,6 +2778,32 @@ export function EditorScreen() {
             tileX={tileX}
             tileY={tileY}
             onionLayers={onionLayers}
+            reference={
+              overlay && overlay.visible && overlayImg.current
+                ? {
+                    image: overlayImg.current,
+                    x: overlay.x ?? 0,
+                    y: overlay.y ?? 0,
+                    scale: overlay.scale ?? 1,
+                    opacity: overlay.opacity,
+                    visible: overlay.visible,
+                    locked: overlay.locked !== false,
+                    z: overlay.z === 'above' ? 'above' : 'below',
+                    onChange: (t) => {
+                      const cur = overlayRef.current;
+                      if (!cur) return;
+                      const next = { ...cur, ...t };
+                      overlayRef.current = next;
+                      setOverlay(next);
+                    },
+                    onCommit: (t) => {
+                      const cur = overlayRef.current;
+                      if (!cur) return;
+                      persistOverlay({ ...cur, ...t });
+                    },
+                  }
+                : null
+            }
             playing={playing}
             crop={
               crop
@@ -2816,6 +2843,18 @@ export function EditorScreen() {
               showToast(`已取色 ${hex}`);
             }}
           />
+          {overlay && overlay.visible && overlay.locked === false && !crop && (
+            <button
+              className="ref-pin-btn"
+              onClick={() => {
+                const cur = overlayRef.current;
+                if (!cur) return;
+                persistOverlay({ ...cur, locked: true });
+              }}
+            >
+              固定参考图
+            </button>
+          )}
           <div className="tile-toggles" role="group" aria-label="平铺">
             <button
               className={`tile-chip ${tileX ? 'on' : ''}`}
@@ -2881,35 +2920,38 @@ export function EditorScreen() {
                 ))}
               </div>
               <div className="frame-actions">
-                <button className="frame-btn" disabled={playing} onClick={addFrame} aria-label="新增帧">
-                  ＋ 新帧
+                <button className="frame-btn" disabled={playing} onClick={addFrame} aria-label="新增帧" title="新增帧">
+                  <Plus size={16} />
                 </button>
-                <button className="frame-btn" disabled={playing} onClick={duplicateFrame} aria-label="复制帧">
-                  复制
+                <button className="frame-btn" disabled={playing} onClick={duplicateFrame} aria-label="复制帧" title="复制帧">
+                  <Copy size={16} />
                 </button>
                 <button
                   className="frame-btn danger"
                   disabled={playing || frames.length <= 1}
                   onClick={deleteFrame}
                   aria-label="删除帧"
+                  title="删除帧"
                 >
-                  删除帧
+                  <Trash size={16} />
                 </button>
                 <button
                   className="frame-btn"
                   disabled={playing || activeFrameIndex <= 0}
                   onClick={() => moveFrame(-1)}
                   aria-label="当前帧前移"
+                  title="当前帧前移"
                 >
-                  ← 前移
+                  <ChevronLeft size={16} />
                 </button>
                 <button
                   className="frame-btn"
                   disabled={playing || activeFrameIndex >= frames.length - 1}
                   onClick={() => moveFrame(1)}
                   aria-label="当前帧后移"
+                  title="当前帧后移"
                 >
-                  后移 →
+                  <ChevronRight size={16} />
                 </button>
                 <label className="frame-fps">
                   帧率
@@ -2926,16 +2968,19 @@ export function EditorScreen() {
                 <button
                   className={`frame-btn ${onion.enabled ? 'on' : ''}`}
                   aria-pressed={onion.enabled}
+                  aria-label="洋葱皮"
+                  title="洋葱皮"
                   onClick={() => setOnion((prev) => ({ ...prev, enabled: !prev.enabled }))}
                 >
-                  洋葱皮
+                  <Onion size={16} />
                 </button>
                 <button
                   className="frame-btn"
                   aria-label="洋葱皮设置"
+                  title="洋葱皮设置"
                   onClick={() => setSheet('onion')}
                 >
-                  设置
+                  <Gear size={16} />
                 </button>
               </div>
             </div>
@@ -3509,31 +3554,36 @@ export function EditorScreen() {
         <OverlaySheet
           onError={showToast}
           overlay={overlay}
-          onImport={(dataUrl) => {
+          onImport={(dataUrl, imgW, imgH) => {
             if (dataUrl.length > OVERLAY_MAX_DATA_URL) {
               showToast('参考底图过大（超过 1.5MB），请压缩或缩小图片后再试');
               return;
             }
-            const next = { dataUrl, opacity: 0.4, visible: true };
-            setOverlay(next);
-            if (project) updateProjectOverlay(project.id, next);
+            const fit = fitReference(imgW, imgH, width, height);
+            persistOverlay({
+              dataUrl,
+              opacity: 0.4,
+              visible: true,
+              locked: false,
+              z: 'below',
+              ...fit,
+            });
           }}
-          onToggle={() => {
-            if (!overlay) return;
-            const next = { ...overlay, visible: !overlay.visible };
-            setOverlay(next);
-            if (project) updateProjectOverlay(project.id, next);
+          onPatch={(patch) => {
+            const cur = overlayRef.current;
+            if (!cur) return;
+            persistOverlay({ ...cur, ...patch });
           }}
-          onOpacity={(v) => {
-            if (!overlay) return;
-            const next = { ...overlay, opacity: v };
-            setOverlay(next);
-            if (project) updateProjectOverlay(project.id, next);
+          onFit={() => {
+            const cur = overlayRef.current;
+            const img = overlayImg.current;
+            if (!cur || !img) return;
+            const iw = img.naturalWidth || img.width;
+            const ih = img.naturalHeight || img.height;
+            if (!iw || !ih) return;
+            persistOverlay({ ...cur, ...fitReference(iw, ih, width, height) });
           }}
-          onRemove={() => {
-            setOverlay(undefined);
-            if (project) updateProjectOverlay(project.id, undefined);
-          }}
+          onRemove={() => persistOverlay(undefined)}
         />
       )}
       {sheet === 'effects' && (

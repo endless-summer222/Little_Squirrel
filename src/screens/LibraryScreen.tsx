@@ -239,7 +239,7 @@ export function LibraryScreen() {
   } | null>(null);
   const [renameId, setRenameId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
-  // 底部「创作 / 其他」两页：只点按钮切换，指示点滑块跟着滑动
+  // 底部「创作 / 其他」两页：只点按钮切换
   const [tab, setTab] = useState<'create' | 'other'>('create');
 
   const importRef = useRef<HTMLInputElement>(null);
@@ -771,12 +771,6 @@ export function LibraryScreen() {
           </div>
         </div>
       </section>
-
-      <div className="page-dots" aria-hidden="true">
-        <span className="page-dot" />
-        <span className="page-dot" />
-        <span className={`page-pill ${tab === 'other' ? 'other' : ''}`} />
-      </div>
 
       <nav className="bottom-nav">
         <button

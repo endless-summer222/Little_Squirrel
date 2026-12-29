@@ -330,3 +330,10 @@ export const ChevronDown = (p: IconProps) => (
     <path d="m6 9 6 6 6-6" />
   </Svg>
 );
+
+export const Onion = (p: IconProps) => (
+  <Svg {...p}>
+    <circle cx="9" cy="12" r="5.2" opacity=".45" />
+    <circle cx="15" cy="12" r="5.2" />
+  </Svg>
+);
