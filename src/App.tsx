@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { flushEditor, useApp } from './state/useApp';
 import { LibraryScreen } from './screens/LibraryScreen';
 import { EditorScreen } from './screens/EditorScreen';
+import { ProjectTransition } from './components/ProjectTransition';
 
 import { Component, type ReactNode } from 'react';
 
@@ -47,6 +48,7 @@ export function App() {
   const screen = useApp((s) => s.screen);
   const activeId = useApp((s) => s.activeId);
   const toast = useApp((s) => s.toast);
+  const transition = useApp((s) => s.transition);
   const hydrate = useApp((s) => s.hydrate);
 
   useEffect(() => {
@@ -60,9 +62,9 @@ export function App() {
       const st = useApp.getState();
       if (st.screen === 'editor' || st.sheet) {
         if (st.screen === 'editor') {
-          // 返回键会直接卸载编辑器，未到期的自动保存定时器随之被清掉；先让编辑器立即落盘
+          // 返回键会卸载编辑器，未到期的自动保存定时器随之被清掉；先让编辑器立即落盘，再走反向转场
           flushEditor();
-          st.closeProject();
+          st.requestClose();
         } else {
           st.setSheet(null);
         }
@@ -73,6 +75,12 @@ export function App() {
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
+  // 退场期间把目标页先挂到下层：挂载耗时与退场重叠，量落点时它已经就位
+  const preMountEditor = transition?.kind === 'open' && transition.phase === 'exit';
+  const preMountLibrary = transition?.kind === 'close' && transition.phase === 'exit';
+  const showEditor = screen === 'editor' || preMountEditor;
+  const showLibrary = screen === 'library' || preMountLibrary;
+
   return (
     <div className="app-shell">
       {!ready ? (
@@ -80,11 +88,13 @@ export function App() {
           <div className="splash-logo">Little Squirrel</div>
           <div className="splash-sub">像素绘制工具</div>
         </div>
-      ) : screen === 'library' ? (
-        <LibraryScreen />
       ) : (
-        <EditorScreen key={activeId ?? 'editor'} />
+        <>
+          {showEditor && <EditorScreen key={activeId ?? 'editor'} />}
+          {showLibrary && <LibraryScreen />}
+        </>
       )}
+      <ProjectTransition />
       {toast && <div className="toast">{toast}</div>}
     </div>
   );

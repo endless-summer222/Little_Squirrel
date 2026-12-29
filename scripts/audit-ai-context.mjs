@@ -151,6 +151,12 @@ const ONION_OPACITY_MAX = num(/opacityMax:\s*([\d.]+)/, limitsSrc);
 const OVERLAY_MB =
   Number((num(/export const OVERLAY_MAX_DATA_URL = ([\d_]+)/, limitsSrc) ?? '0').replaceAll('_', '')) / 1e6;
 const UNDO_MB = num(/undoMB:\s*(\d+)/, settingsSrc);
+const TRASH_DAYS = num(/export const TRASH_RETENTION_DAYS = (\d+)/, limitsSrc);
+const cropSrc = exists('src/core/crop.ts') ? read('src/core/crop.ts') : '';
+const CROP_ANCHORS = (num(/export const CROP_ANCHORS[^=]*=\s*\[([^\]]+)\]/, cropSrc) ?? '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean).length;
 const EXPORT_DIR = /Documents\/[A-Za-z]+\//.exec(exportSrc)?.[0] ?? 'Documents/LittleSquirrel/';
 const versionMatch = /^(\d+)\.(\d+)\.(\d+)$/.exec(pkg.version);
 const VERSION_NAME = versionMatch ? versionMatch[1] + '.' + versionMatch[2] : pkg.version;
@@ -249,6 +255,13 @@ if (exists(PROJECT_DOC)) {
     '工程文件格式',
     doc.includes('JSON + base64') && projectFileSrc.includes('JSON + base64'),
     'projectFile.ts 写 JSON + base64 像素',
+  );
+  fact('F26', '回收站保留天数', doc.includes('保留 ' + TRASH_DAYS + ' 天'), 'TRASH_RETENTION_DAYS ' + TRASH_DAYS);
+  fact(
+    'F27',
+    '裁剪锚点数量',
+    CROP_ANCHORS > 0 && doc.includes(CROP_ANCHORS + ' 个锚点'),
+    'crop.ts CROP_ANCHORS ' + CROP_ANCHORS,
   );
 
   const stack = [
@@ -359,5 +372,6 @@ console.log(
     FPS_MAX +
     '), ONION(≤' +
     ONION_MAX +
-    ')',
+    '), TRASH_RETENTION_DAYS ' +
+    TRASH_DAYS,
 );

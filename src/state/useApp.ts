@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type { Frame, Layer, OnionSettings, Overlay, Project } from '../core/types';
 import { createLayer } from '../core/layers';
 import { clampFps, clampName } from '../core/limits';
+import { expiredIds, isTrashed, withChildrenIds } from '../core/trash';
 import { nowTimestamp, timestampMs } from '../core/dates';
 import {
   cloneFrame,
@@ -36,9 +37,30 @@ export type SheetKind =
   | 'exportFrames'
   | 'exportSprite'
   | 'onion'
+  | 'trash'
   | 'resizeCanvas'
   | 'resizeImage'
   | null;
+
+export interface TransitionRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** 打开/关闭工程时的共享元素转场：四周退场 → 贴图飞行 → 目标页显现 */
+export interface ProjectTransition {
+  kind: 'open' | 'close';
+  projectId: string;
+  phase: 'exit' | 'fly' | 'reveal';
+  from: TransitionRect | null;
+  to: TransitionRect | null;
+  /** 飞行中那张贴图的像素与尺寸（open 由卡片给出，close 由转场层测量或合成） */
+  pixels: Uint8ClampedArray | null;
+  width: number;
+  height: number;
+}
 
 interface AppState {
   ready: boolean;
@@ -47,9 +69,21 @@ interface AppState {
   activeId: string | null;
   sheet: SheetKind;
   toast: string | null;
+  transition: ProjectTransition | null;
   hydrate: () => Promise<void>;
   openProject: (id: string) => void;
   closeProject: () => void;
+  /** 从图库卡片发起带转场的打开；转场进行中或工程不存在时忽略 */
+  requestOpen: (
+    projectId: string,
+    from: TransitionRect,
+    pixels: Uint8ClampedArray,
+    width: number,
+    height: number,
+  ) => void;
+  /** 从编辑器发起带转场的关闭；转场进行中或不在编辑器时忽略 */
+  requestClose: () => void;
+  setTransition: (next: ProjectTransition | null) => void;
   createProject: (
     width: number,
     height: number,
@@ -95,6 +129,13 @@ interface AppState {
   reorderProjects: (ids: string[]) => void;
   duplicateProject: (id: string) => string | undefined;
   deleteProject: (id: string) => void;
+  /** 回收站：已删除但未到期的工程 */
+  trash: Project[];
+  moveToTrash: (id: string) => void;
+  restoreFromTrash: (id: string) => void;
+  deleteForever: (id: string) => void;
+  emptyTrash: () => void;
+  purgeExpiredTrash: () => void;
   setSheet: (sheet: SheetKind) => void;
   showToast: (message: string) => void;
 }
@@ -170,9 +211,11 @@ export const useApp = create<AppState>((set, get) => ({
   ready: false,
   screen: 'library',
   projects: [],
+  trash: [],
   activeId: null,
   sheet: null,
   toast: null,
+  transition: null,
 
   hydrate: async () => {
     if (get().ready) return;
@@ -190,27 +233,30 @@ export const useApp = create<AppState>((set, get) => ({
         const stale = rows.filter((p) => SAMPLE_IDS.includes(p.id)).map((p) => p.id);
         if (stale.length) void deleteProjects(stale);
         const kept = rows.filter((p) => !SAMPLE_IDS.includes(p.id));
-        if (kept.length === 0) {
-          await saveProjects(initialProjects);
-          set({ projects: initialProjects, ready: true });
-        } else {
-          const normalized = kept
-            .map((p) => {
-              const n = normalize(p);
-              return n.kind === 'folder' && n.folderId ? { ...n, folderId: null } : n;
-            });
-          const folderIds = new Set(
-            normalized.filter((p) => p.kind === 'folder').map((p) => p.id),
-          );
-          const projects = normalized
-            .map((p) =>
-              p.folderId && !folderIds.has(p.folderId) ? { ...p, folderId: null } : p,
-            )
-            .sort((a, b) => timestampMs(b.updatedAt) - timestampMs(a.updatedAt));
-          set({ projects, ready: true });
-        }
+        const normalized = kept.map((p) => {
+          const n = normalize(p);
+          return n.kind === 'folder' && n.folderId ? { ...n, folderId: null } : n;
+        });
+        const folderIds = new Set(
+          normalized.filter((p) => p.kind === 'folder').map((p) => p.id),
+        );
+        const all = normalized.map((p) =>
+          p.folderId && !folderIds.has(p.folderId) ? { ...p, folderId: null } : p,
+        );
+        // 回收站：到期条目启动时直接清掉，其余按删除时间倒序
+        const expired = expiredIds(all);
+        if (expired.length) void deleteProjects(expired);
+        const alive = all.filter((p) => !expired.includes(p.id));
+        const projects = alive
+          .filter((p) => !isTrashed(p))
+          .sort((a, b) => timestampMs(b.updatedAt) - timestampMs(a.updatedAt));
+        const trash = alive
+          .filter((p) => isTrashed(p))
+          .sort((a, b) => timestampMs(b.deletedAt ?? '') - timestampMs(a.deletedAt ?? ''));
+        if (kept.length === 0) await saveProjects(initialProjects);
+        set({ projects, trash, ready: true });
       } catch {
-        set({ projects: initialProjects, ready: true });
+        set({ projects: initialProjects, trash: [], ready: true });
         get().showToast('本地存储不可用，改动仅在本次会话');
       }
     })();
@@ -225,6 +271,47 @@ export const useApp = create<AppState>((set, get) => ({
   },
 
   closeProject: () => set({ screen: 'library', activeId: null, sheet: null }),
+
+  requestOpen: (projectId, from, pixels, width, height) => {
+    const s = get();
+    if (s.transition || s.screen !== 'library') return;
+    if (!s.projects.some((p) => p.id === projectId && p.kind === 'file')) return;
+    set({
+      sheet: null,
+      // 先定下 activeId：编辑器在退场期间就能挂到下层
+      activeId: projectId,
+      transition: {
+        kind: 'open',
+        projectId,
+        phase: 'exit',
+        from,
+        to: null,
+        pixels,
+        width,
+        height,
+      },
+    });
+  },
+
+  requestClose: () => {
+    const s = get();
+    if (s.transition || s.screen !== 'editor' || !s.activeId) return;
+    set({
+      sheet: null,
+      transition: {
+        kind: 'close',
+        projectId: s.activeId,
+        phase: 'exit',
+        from: null,
+        to: null,
+        pixels: null,
+        width: 0,
+        height: 0,
+      },
+    });
+  },
+
+  setTransition: (next) => set({ transition: next }),
 
   createProject: (width, height, name, folderId) => {
     const id = `p${Date.now().toString(36)}`;
@@ -381,7 +468,12 @@ export const useApp = create<AppState>((set, get) => ({
         (p) => p.id === project.folderId && p.kind === 'folder' && p.id !== project.id,
       );
     const next: Project = { ...project, folderId: folderOk ? project.folderId : null };
-    set((s) => ({ projects: [next, ...s.projects.filter((p) => p.id !== next.id)] }));
+    delete next.deletedAt;
+    set((s) => ({
+      projects: [next, ...s.projects.filter((p) => p.id !== next.id)],
+      // 同 id 的回收站条目被这次导入取代
+      trash: s.trash.filter((p) => p.id !== next.id),
+    }));
     persist(next);
   },
 
@@ -432,6 +524,7 @@ export const useApp = create<AppState>((set, get) => ({
       activeLayerId: current.activeLayerId ?? current.layers[0]?.id,
       groups: current.groups ?? [],
     };
+    delete copy.deletedAt;
     set((s) => ({ projects: [copy, ...s.projects] }));
     persist(copy);
     return copy.id;
@@ -521,6 +614,67 @@ export const useApp = create<AppState>((set, get) => ({
     set((s) => ({ projects: s.projects.filter((p) => !ids.includes(p.id)) }));
     void deleteProjects(ids).catch(() => get().showToast('删除失败'));
     get().showToast('已删除');
+  },
+
+  /** 移入回收站：文件夹连同里面的工程一起，删除时间相同 */
+  moveToTrash: (id) => {
+    const source = get().projects;
+    if (!source.some((p) => p.id === id)) return;
+    const ids = withChildrenIds(source, id);
+    const at = nowTimestamp();
+    const moved = source.filter((p) => ids.includes(p.id)).map((p) => ({ ...p, deletedAt: at }));
+    set((s) => ({
+      projects: s.projects.filter((p) => !ids.includes(p.id)),
+      trash: [...moved, ...s.trash],
+    }));
+    moved.forEach((p) => persist(p));
+  },
+
+  /** 从回收站恢复：文件夹连同里面的工程；原文件夹不在图库里就回到根目录 */
+  restoreFromTrash: (id) => {
+    const source = get().trash;
+    if (!source.some((p) => p.id === id)) return;
+    const ids = withChildrenIds(source, id);
+    const restored = source
+      .filter((p) => ids.includes(p.id))
+      .map((p) => {
+        const next: Project = { ...p };
+        delete next.deletedAt;
+        const folderOk =
+          next.kind !== 'folder' &&
+          typeof next.folderId === 'string' &&
+          get().projects.some((q) => q.id === next.folderId && q.kind === 'folder');
+        next.folderId = folderOk ? next.folderId : null;
+        return next;
+      });
+    set((s) => ({
+      projects: [...restored, ...s.projects],
+      trash: s.trash.filter((p) => !ids.includes(p.id)),
+    }));
+    restored.forEach((p) => persist(p));
+  },
+
+  deleteForever: (id) => {
+    const source = get().trash;
+    if (!source.some((p) => p.id === id)) return;
+    const ids = withChildrenIds(source, id);
+    set((s) => ({ trash: s.trash.filter((p) => !ids.includes(p.id)) }));
+    void deleteProjects(ids).catch(() => get().showToast('删除失败'));
+  },
+
+  emptyTrash: () => {
+    const ids = get().trash.map((p) => p.id);
+    if (ids.length === 0) return;
+    set({ trash: [] });
+    void deleteProjects(ids).catch(() => get().showToast('删除失败'));
+  },
+
+  /** 清掉已满保留天数的条目；打开回收站时也会调用 */
+  purgeExpiredTrash: () => {
+    const ids = expiredIds(get().trash);
+    if (ids.length === 0) return;
+    set((s) => ({ trash: s.trash.filter((p) => !ids.includes(p.id)) }));
+    void deleteProjects(ids).catch(() => get().showToast('删除失败'));
   },
 
   setSheet: (sheet) => set({ sheet }),

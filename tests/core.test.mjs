@@ -37,6 +37,8 @@ before(async () => {
     frames: '/src/core/frames.ts',
     spritesheet: '/src/core/spritesheet.ts',
     dates: '/src/core/dates.ts',
+    trash: '/src/core/trash.ts',
+    crop: '/src/core/crop.ts',
     perfectPixel: '/src/core/perfectPixel.ts',
     i18n: '/src/core/i18n.ts',
   };
@@ -748,4 +750,128 @@ test('i18n: 英文界面覆盖设置估算、删除确认、toast 与图层复�
     t('参考底图过大（超过 1.5MB），请压缩或缩小图片后再试'),
     'Reference image is too large (over 1.5 MB). Compress or shrink it and try again.',
   );
+});
+
+test('layers: 锁定与不可见图层不能画，蒙版编辑中不改像素', () => {
+  const { createLayer, strokeBlock, pixelEditBlock } = mod.layers;
+  const layer = createLayer(2, 2, 'L');
+  assert.equal(strokeBlock(layer), null);
+  assert.equal(pixelEditBlock(layer, false), null);
+  assert.equal(pixelEditBlock(layer, true), 'mask');
+
+  layer.locked = true;
+  assert.equal(strokeBlock(layer), 'locked');
+  assert.equal(pixelEditBlock(layer, false), 'locked');
+  assert.equal(pixelEditBlock(layer, true), 'locked');
+
+  layer.locked = false;
+  layer.visible = false;
+  assert.equal(strokeBlock(layer), 'hidden');
+  assert.equal(pixelEditBlock(layer, false), 'hidden');
+  assert.equal(pixelEditBlock(layer, true), 'hidden');
+});
+
+test('trash: 文件夹连同内容、7 天到期与剩余天数', () => {
+  const t = mod.trash;
+  const now = Date.parse('2026-12-27T00:00:00.000Z');
+  const day = 24 * 60 * 60 * 1000;
+  const folder = { id: 'f', name: 'F', kind: 'folder', width: 0, height: 0, updatedAt: '', folderId: null };
+  const child = { id: 'c', name: 'C', kind: 'file', width: 1, height: 1, updatedAt: '', folderId: 'f' };
+  const other = { id: 'o', name: 'O', kind: 'file', width: 1, height: 1, updatedAt: '', folderId: null };
+
+  assert.equal(mod.limits.TRASH_RETENTION_DAYS, 7);
+  assert.deepEqual([...t.withChildrenIds([folder, child, other], 'f')], ['f', 'c']);
+  assert.deepEqual([...t.withChildrenIds([folder, child, other], 'c')], ['c']);
+
+  assert.equal(t.isTrashed(folder), false);
+  assert.equal(t.isExpired(folder, now), false);
+  assert.deepEqual([...t.expiredIds([folder, other], now + 30 * day)], []);
+
+  const trashed = { ...child, deletedAt: new Date(now).toISOString() };
+  assert.equal(t.isTrashed(trashed), true);
+  assert.equal(t.daysLeft(trashed.deletedAt, now), 7);
+  assert.equal(t.daysLeft(trashed.deletedAt, now + 6 * day), 1);
+  assert.equal(t.daysLeft(trashed.deletedAt, now + 7 * day), 0);
+  assert.equal(t.isExpired(trashed, now + 7 * day - 1), false);
+  assert.equal(t.isExpired(trashed, now + 7 * day), true);
+  assert.deepEqual([...t.expiredIds([folder, trashed, other], now + 7 * day)], ['c']);
+
+  // 没有有效删除时间的条目不过期，避免误删
+  const broken = { ...child, deletedAt: 'not-a-date' };
+  assert.equal(t.isExpired(broken, now + 30 * day), false);
+  assert.equal(t.daysLeft(broken.deletedAt, now), 7);
+});
+
+test('i18n: 隐藏图层提示与回收站文案有英文词条', () => {
+  const t = mod.i18n.translateText;
+  assert.equal(t('不能在不可见图层绘画'), 'Cannot draw on a hidden layer');
+  // 底部导航两页与「其他」页里的入口
+  assert.equal(t('创作'), 'Create');
+  assert.equal(t('其他'), 'Other');
+  assert.equal(t('设置'), 'Settings');
+  assert.equal(t('回收站（0）'), 'Recycle bin (0)');
+  assert.equal(t('已移入回收站'), 'Moved to recycle bin');
+  assert.equal(t('回收站（3）'), 'Recycle bin (3)');
+  assert.equal(t('删除于 2026-12-27 · 剩余 5 天'), 'Deleted 2026-12-27 · 5 days left');
+  assert.equal(
+    t('确定永久删除「贴图 A」？无法恢复。'),
+    'Permanently delete "贴图 A"? This cannot be undone.',
+  );
+  assert.equal(t('确定清空回收站？无法恢复。'), 'Empty the recycle bin? This cannot be undone.');
+  assert.equal(
+    t('将移入回收站，7 天后自动清理。'),
+    'It will be moved to the recycle bin and removed automatically after 7 days.',
+  );
+});
+test('crop: 裁剪框拖动、缩放、锚点与缓冲拷贝', () => {
+  const c = mod.crop;
+  const opts = { canvasWidth: 64, canvasHeight: 32, lock: false };
+  assert.deepEqual({ ...c.fullCrop(64, 32) }, { x: 0, y: 0, w: 64, h: 32 });
+
+  // 整框拖动：框不比画布大时不出画布
+  const inner = { x: 8, y: 4, w: 16, h: 8 };
+  assert.deepEqual({ ...c.moveCrop(inner, -100, 100, 64, 32) }, { x: 0, y: 24, w: 16, h: 8 });
+  assert.deepEqual({ ...c.moveCrop(c.fullCrop(64, 32), 10, 10, 64, 32) }, { x: 0, y: 0, w: 64, h: 32 });
+  // 框比画布大时必须一直盖住整幅画布
+  const bigger = { x: -8, y: -8, w: 80, h: 48 };
+  assert.deepEqual({ ...c.moveCrop(bigger, 100, 100, 64, 32) }, { x: 0, y: 0, w: 80, h: 48 });
+  assert.deepEqual({ ...c.moveCrop(bigger, -100, -100, 64, 32) }, { x: -16, y: -16, w: 80, h: 48 });
+
+  // 拖手柄：被拖的边跟着走，对边不动
+  assert.deepEqual({ ...c.resizeCrop(inner, 'se', 4, 2, opts) }, { x: 8, y: 4, w: 20, h: 10 });
+  assert.deepEqual({ ...c.resizeCrop(inner, 'nw', -2, -1, opts) }, { x: 6, y: 3, w: 18, h: 9 });
+  assert.deepEqual({ ...c.resizeCrop(inner, 'e', 6, 0, opts) }, { x: 8, y: 4, w: 22, h: 8 });
+  // 最小 1 像素、最大 1024
+  assert.deepEqual({ ...c.resizeCrop(inner, 'se', -100, -100, opts) }, { x: 8, y: 4, w: 1, h: 1 });
+  assert.equal(c.resizeCrop(c.fullCrop(64, 32), 'e', 5000, 0, opts).w, 1024);
+  // 框不能完全离开画布：至少重叠 1 像素
+  assert.deepEqual({ ...c.resizeCrop({ x: -10, y: 0, w: 20, h: 8 }, 'e', -100, 0, opts) }, { x: 0, y: 0, w: 1, h: 8 });
+  // 固定宽高比：拖边时另一轴绕中心等比缩放
+  assert.deepEqual(
+    { ...c.resizeCrop({ x: 0, y: 0, w: 20, h: 10 }, 'e', 20, 0, { canvasWidth: 64, canvasHeight: 32, lock: true }) },
+    { x: 0, y: -5, w: 40, h: 20 },
+  );
+
+  // 锚点：内容落在新画布的哪里
+  assert.deepEqual({ ...c.anchorCrop({ x: 0, y: 0, w: 80, h: 40 }, 'tl', 64, 32) }, { x: 0, y: 0, w: 80, h: 40 });
+  assert.deepEqual({ ...c.anchorCrop({ x: 0, y: 0, w: 80, h: 40 }, 'br', 64, 32) }, { x: -16, y: -8, w: 80, h: 40 });
+  assert.deepEqual({ ...c.anchorCrop({ x: 0, y: 0, w: 80, h: 40 }, 'mc', 64, 32) }, { x: -8, y: -4, w: 80, h: 40 });
+
+  // 输入宽高：有锚点按锚点摆，没有锚点保持左上角；越界值钳制
+  assert.deepEqual({ ...c.cropWithSize(inner, 32, 16, 'br', 64, 32) }, { x: 32, y: 16, w: 32, h: 16 });
+  assert.deepEqual({ ...c.cropWithSize(inner, 32, 16, null, 64, 32) }, { x: 8, y: 4, w: 32, h: 16 });
+  assert.deepEqual({ ...c.cropWithSize(inner, 5000, 0, null, 64, 32) }, { x: 8, y: 4, w: 1024, h: 1 });
+
+  // 缓冲拷贝：框内按偏移保留，框外填 fill
+  const src = new Uint8ClampedArray(4 * 4 * 4);
+  for (let i = 0; i < 16; i += 1) {
+    src[i * 4] = i + 1;
+    src[i * 4 + 3] = 255;
+  }
+  const cut = c.cropBuffer(src, 4, 4, { x: 1, y: 1, w: 2, h: 2 }, [0, 0, 0, 0]);
+  assert.deepEqual(px(cut, 2, 0, 0), [6, 0, 0, 255]);
+  assert.deepEqual(px(cut, 2, 1, 1), [11, 0, 0, 255]);
+  const grown = c.cropBuffer(src, 4, 4, { x: -1, y: -1, w: 2, h: 2 }, [9, 9, 9, 9]);
+  assert.deepEqual(px(grown, 2, 0, 0), [9, 9, 9, 9]);
+  assert.deepEqual(px(grown, 2, 1, 1), [1, 0, 0, 255]);
 });

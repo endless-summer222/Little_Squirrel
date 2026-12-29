@@ -42,6 +42,25 @@ export const BLEND_TO_GCO: Record<BlendMode, GlobalCompositeOperation> = {
   luminosity: 'luminosity',
 };
 
+/** 画布笔画被拦下的原因：锁定或不可见 */
+export type StrokeBlock = 'locked' | 'hidden';
+
+/** 画布笔画能否开始：锁定图层与不可见图层都不能画 */
+export function strokeBlock(layer: Layer): StrokeBlock | null {
+  if (layer.locked) return 'locked';
+  if (!layer.visible) return 'hidden';
+  return null;
+}
+
+/** 写入图层像素的操作被拦下的原因：笔画原因之外，蒙版编辑中也不改像素 */
+export type PixelEditBlock = StrokeBlock | 'mask';
+
+export function pixelEditBlock(layer: Layer, maskEditing: boolean): PixelEditBlock | null {
+  const reason = strokeBlock(layer);
+  if (reason) return reason;
+  return maskEditing ? 'mask' : null;
+}
+
 /** 把旧工程的单缓冲迁移成单图层；已有 layers 则原样返回 */
 export function ensureLayers(project: Project): Layer[] {
   if (project.layers && project.layers.length > 0) return project.layers;

@@ -16,6 +16,8 @@ import {
   type RGBA,
 } from '../core/pixels';
 import type { Rect } from '../core/layers';
+import type { CropRect } from '../core/crop';
+import { CropOverlay } from './CropOverlay';
 import { boundsOf, magicWand, pointInSelection, weightMask, type Selection } from '../core/selection';
 import { clampZoom } from '../core/limits';
 
@@ -45,7 +47,8 @@ interface Props {
   shadeS: number;
   onZoom: (z: number) => void;
   onPan: (p: { x: number; y: number }) => void;
-  onBeginStroke: () => void;
+  /** 返回 false 表示当前图层不能画（锁定或不可见），此时不落笔 */
+  onBeginStroke: () => boolean;
   onDirty: (rect: Rect) => void;
   onPick: (hex: string, alpha: number) => void;
   onViewport?: (w: number, h: number) => void;
@@ -78,6 +81,8 @@ interface Props {
   onionLayers: { canvas: HTMLCanvasElement; alpha: number }[];
   /** 播放序列帧时暂停画布编辑 */
   playing: boolean;
+  /** 画布调整中的裁剪框；非空时单指不落笔，只保留平移与双指缩放 */
+  crop?: { rect: CropRect; lock: boolean; onChange: (rect: CropRect) => void } | null;
   onSelectShape: (shape: SelectShape) => void;
   onMoveStart: (x: number, y: number) => void;
   onMoveDelta: (dx: number, dy: number) => void;
@@ -152,6 +157,7 @@ export function CanvasStage({
   tileY,
   onionLayers,
   playing,
+  crop,
   onSelectShape,
   onMoveStart,
   onMoveDelta,
@@ -622,6 +628,26 @@ export function CanvasStage({
       gesture.current.startY = e.clientY;
       return;
     }
+    if (crop) {
+      // 画布调整中：裁剪框自己接管框与手柄，单指在这里只平移视图，双指照常缩放
+      window.clearTimeout(g.longTimer);
+      g.longFired = false;
+      if (pointers.current.size === 2) {
+        const [a, b] = [...pointers.current.values()];
+        pinch.current = {
+          dist: Math.hypot(a.x - b.x, a.y - b.y),
+          zoom,
+          cx: (a.x + b.x) / 2,
+          cy: (a.y + b.y) / 2,
+          px: pan.x,
+          py: pan.y,
+        };
+      } else if (pointers.current.size === 1) {
+        g.startX = e.clientX;
+        g.startY = e.clientY;
+      }
+      return;
+    }
     if (pointers.current.size === 2) {
       const [a, b] = [...pointers.current.values()];
       pinch.current = {
@@ -725,7 +751,7 @@ export function CanvasStage({
       return;
     }
     if (tool === 'bucket') {
-      onBeginStroke();
+      if (!onBeginStroke()) return;
       const fillAt = wrapTexel(x, y);
       floodFill(fillAt.x, fillAt.y);
       return;
@@ -765,7 +791,7 @@ export function CanvasStage({
     if (!activePixels) return;
     if (tool === 'eraser' && alphaLock) return;
 
-    onBeginStroke();
+    if (!onBeginStroke()) return;
     drawing.current = true;
     last.current = null;
     visited.current = new Uint8Array(width * height);
@@ -803,7 +829,7 @@ export function CanvasStage({
       pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
       return;
     }
-    if (hand && pointers.current.size === 1) {
+    if ((hand || crop) && pointers.current.size === 1) {
       const g = gesture.current;
       onPan({ x: pan.x + (e.clientX - g.startX), y: pan.y + (e.clientY - g.startY) });
       g.startX = e.clientX;
@@ -872,6 +898,13 @@ export function CanvasStage({
 
   const endPointer = (e: ReactPointerEvent<HTMLDivElement>) => {
     tfDrag.current = null;
+    if (crop) {
+      // 画布调整中不触发双击缩放、长按取色与多指撤销
+      pointers.current.delete(e.pointerId);
+      window.clearTimeout(gesture.current.longTimer);
+      if (pointers.current.size < 2) pinch.current = null;
+      return;
+    }
     const g = gesture.current;
     pointers.current.delete(e.pointerId);
     if (pointers.current.size === 0) {
@@ -985,6 +1018,22 @@ export function CanvasStage({
       onPointerCancel={endPointer}
     >
       <canvas ref={canvasRef} style={{ width: '100%', height: '100%', display: 'block' }} />
+      {/* 贴图在视口里的位置：共享元素转场用它量落点，不参与布局与命中 */}
+      <div
+        className="stage-frame"
+        style={{ left: pan.x, top: pan.y, width: width * zoom, height: height * zoom }}
+      />
+      {crop && (
+        <CropOverlay
+          rect={crop.rect}
+          zoom={zoom}
+          pan={pan}
+          canvasWidth={width}
+          canvasHeight={height}
+          lock={crop.lock}
+          onChange={crop.onChange}
+        />
+      )}
       {loupe && (
         <canvas
           ref={loupeRef}

@@ -4,6 +4,7 @@ const LANG_KEY = 'pixeluv.lang';
 
 const DICT: Record<string, string> = {
   创作: 'Create',
+  其他: 'Other',
   设置: 'Settings',
   搜索: 'Search',
   搜索贴图: 'Search textures',
@@ -447,10 +448,35 @@ const DICT: Record<string, string> = {
   '拖动图层手柄排序；拖到文件夹行可移入；点文件夹折叠/展开。':
     'Drag layer handles to reorder; drop on a folder row to move in; tap a folder to expand or collapse.',
   '帧：每帧一张 PNG，按序号命名。': ' frames: one PNG per frame, numbered in order.',
+  不能在不可见图层绘画: 'Cannot draw on a hidden layer',
+  回收站: 'Recycle bin',
+  恢复: 'Restore',
+  永久删除: 'Delete forever',
+  清空回收站: 'Empty recycle bin',
+  回收站是空的: 'Recycle bin is empty',
+  已移入回收站: 'Moved to recycle bin',
+  已恢复: 'Restored',
+  已永久删除: 'Deleted forever',
+  已清空回收站: 'Recycle bin emptied',
+  '（文件夹）': ' (folder)',
+  '删除的工程会保留 7 天，到期自动清理。': 'Deleted projects are kept for 7 days, then removed automatically.',
+  '将移入回收站，7 天后自动清理。': 'It will be moved to the recycle bin and removed automatically after 7 days.',
+  '确定清空回收站？无法恢复。': 'Empty the recycle bin? This cannot be undone.',
+  画布调整: 'Adjust canvas',
+  '裁剪 / 调整画布': 'Crop / adjust canvas',
+  宽度: 'Width',
+  高度: 'Height',
+  固定宽高比例: 'Lock aspect ratio',
+  '锚点（内容落在新画布的哪里）': 'Anchor (where the content sits in the new canvas)',
+  '拖动画布上的框选择要保留的区域，框外内容会被裁掉；输入更大的宽高可按锚点扩边。':
+    'Drag the box on the canvas to choose what to keep; everything outside is cropped. Enter a larger size to add empty space around the anchor.',
 };
 
 const PATTERNS: [RegExp, string][] = [
   // 具体模式必须排在通用模式之前，避免「已导入 3 帧（64×64）」被 /^已导入 (.+)$/ 提前截获
+  [/^回收站（(\d+)）$/, 'Recycle bin ($1)'],
+  [/^删除于 (\d{4}-\d{2}-\d{2}) · 剩余 (\d+) 天$/, 'Deleted $1 · $2 days left'],
+  [/^确定永久删除「(.+)」？无法恢复。$/, 'Permanently delete "$1"? This cannot be undone.'],
   [/^共 (\d+) 帧：每帧一张 PNG，按序号命名。$/, '$1 frames: one PNG per frame, numbered in order.'],
   [/^已切分并导入 (\d+) 帧（(\d+)×(\d+)）$/, 'Split & imported $1 frames ($2×$3)'],
   [/^已导入 (\d+) 帧（(\d+)×(\d+)，已对齐画布）$/, 'Imported $1 frames ($2×$3, canvas aligned)'],
@@ -475,6 +501,7 @@ const PATTERNS: [RegExp, string][] = [
   [/^文件夹 (.+)$/, 'Folder $1'],
   [/^当前色 (.+) · 色板 (\d+)\/(\d+)$/, 'Current color $1 · Palette $2/$3'],
   [/^画布已改为 (\d+)×(\d+)$/, 'Canvas resized to $1×$2'],
+  [/^画布已裁剪为 (\d+)×(\d+)$/, 'Canvas cropped to $1×$2'],
   [/^图像已缩放为 (\d+)×(\d+)$/, 'Image scaled to $1×$2'],
   [/^最近导出：(.+)$/, 'Last export: $1'],
   [/^· (\d+) 帧$/, '· $1 frames'],

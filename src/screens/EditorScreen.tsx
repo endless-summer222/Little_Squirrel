@@ -56,7 +56,10 @@ import {
   compositeLayers,
   createLayer,
   fullRect,
+  pixelEditBlock,
+  strokeBlock,
   unionRect,
+  type PixelEditBlock,
   type Rect,
 } from '../core/layers';
 import type {
@@ -93,14 +96,23 @@ import {
   GridSheet,
   LayersSheet,
   ResizeSheet,
+  CropSheet,
   OverlaySheet,
   OnionSheet,
 } from './Sheets';
+import { anchorCrop, cropBuffer, fullCrop, type CropAnchor, type CropRect } from '../core/crop';
 import { saveProjectFrames, saveProjectPng, saveProjectSpriteSheet } from '../core/export';
 import { snapCorners, warpContent, type Pt } from '../core/transform';
 import { loadSettings, saveSettings } from '../core/settings';
 
 const DEFAULT_SWATCHES = ['#1F2937', '#111827', '#0B1220', '#0F172A', '#4B5563', '#94A3B8'];
+
+/** 像素写入被拦下时给用户看的原因 */
+const EDIT_BLOCK_TOAST: Record<PixelEditBlock, string> = {
+  locked: '当前图层已锁定',
+  hidden: '不能在不可见图层绘画',
+  mask: '蒙版编辑中，请先退出蒙版编辑',
+};
 
 interface ToolDef {
   id: ToolId;
@@ -294,7 +306,9 @@ export function EditorScreen() {
   const project = useApp((s) => s.projects.find((p) => p.id === s.activeId));
   const sheet = useApp((s) => s.sheet);
   const setSheet = useApp((s) => s.setSheet);
-  const closeProject = useApp((s) => s.closeProject);
+  const requestClose = useApp((s) => s.requestClose);
+  const transition = useApp((s) => s.transition);
+  const screen = useApp((s) => s.screen);
   const updateProjectFrames = useApp((s) => s.updateProjectFrames);
   const updateProjectOverlay = useApp((s) => s.updateProjectOverlay);
   const resizeProject = useApp((s) => s.resizeProject);
@@ -448,6 +462,16 @@ export function EditorScreen() {
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const centered = useRef(false);
   const [vp, setVp] = useState({ w: 0, h: 0 });
+  /** 打开画布调整前的视图，面板关掉后还原 */
+  const viewBeforeCrop = useRef<{ zoom: number; pan: { x: number; y: number } } | null>(null);
+  /** 这次关面板是不是因为应用了裁剪（应用后要按新尺寸重新适配） */
+  const cropApplied = useRef(false);
+  /** 画布调整中的裁剪框；面板关闭时清空 */
+  const [crop, setCrop] = useState<{
+    rect: CropRect;
+    anchor: CropAnchor | null;
+    lock: boolean;
+  } | null>(null);
   const strokeActive = useRef(false);
   const [version, setVersion] = useState(0);
   // 播放只驱动画布重绘，不参与自动保存防抖，避免播放帧把保存一直往后推
@@ -456,6 +480,45 @@ export function EditorScreen() {
   useEffect(() => {
     setMaskEditing(false);
   }, [activeId]);
+
+  // 面板被遮罩或取消关掉时，裁剪框也要跟着消失
+  useEffect(() => {
+    if (sheet !== 'resizeCanvas') setCrop(null);
+  }, [sheet]);
+
+  // 打开画布调整时把画布缩放并居中到面板上方的空白区，否则底部手柄会被面板盖住
+  useEffect(() => {
+    if (sheet !== 'resizeCanvas') return;
+    const id = window.requestAnimationFrame(() => {
+      const el = document.querySelector('section.sheet');
+      const sheetHeight = el ? el.getBoundingClientRect().height : 0;
+      const availW = Math.max(80, vp.w - 24);
+      const availH = Math.max(80, vp.h - sheetHeight - 24);
+      const fit = clampZoom(Math.round(Math.min(availW / width, availH / height) * 100) / 100);
+      setZoom(fit);
+      setPan({ x: (vp.w - width * fit) / 2, y: Math.max(12, (availH - height * fit) / 2) });
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [sheet, vp.w, vp.h, width, height]);
+
+  // 面板关掉后把视图还原：取消就回到打开前，裁剪已应用就按新尺寸重新适配并居中
+  useEffect(() => {
+    if (sheet === 'resizeCanvas') return;
+    const saved = viewBeforeCrop.current;
+    if (!saved) return;
+    viewBeforeCrop.current = null;
+    if (!cropApplied.current) {
+      setZoom(saved.zoom);
+      setPan(saved.pan);
+      return;
+    }
+    cropApplied.current = false;
+    const availW = Math.max(80, vp.w - 24);
+    const availH = Math.max(80, vp.h - 24);
+    const fit = clampZoom(Math.round(Math.min(availW / width, availH / height) * 100) / 100);
+    setZoom(fit);
+    setPan({ x: (vp.w - width * fit) / 2, y: (vp.h - height * fit) / 2 });
+  }, [sheet, vp.w, vp.h, width, height]);
 
   useEffect(() => {
     if (!loadSettings().perfFps) {
@@ -839,8 +902,15 @@ export function EditorScreen() {
     syncHist();
   };
 
-  const beginStroke = () => {
-    if (!active || active.locked) return;
+  /** 画布笔画开始前调用；返回 false 表示不能画，调用方不落笔 */
+  const beginStroke = (): boolean => {
+    if (!active) return false;
+    const reason = strokeBlock(active);
+    if (reason) {
+      // 锁定图层保持静默（与原来一致），不可见图层给出提示
+      if (reason === 'hidden') showToast(EDIT_BLOCK_TOAST.hidden);
+      return false;
+    }
     strokeActive.current = true;
     lastStrokeAt.current = performance.now();
     undoRef.current.push({
@@ -853,6 +923,7 @@ export function EditorScreen() {
     redoRef.current = [];
     syncHist();
     if (tool === 'pencil' || tool === 'bucket') rememberColor(color);
+    return true;
   };
 
   const removePalette = (hex: string) => {
@@ -958,7 +1029,7 @@ export function EditorScreen() {
     settleForPersist();
     const nextFrames = commitCurrentRef(layers, active.id, groups);
     persistFrames(nextFrames, activeFrameIdRef.current);
-    closeProject();
+    requestClose();
     showToast('已保存');
   };
 
@@ -1148,6 +1219,54 @@ export function EditorScreen() {
     setSheet(null);
     setVersion((v) => v + 1);
     showToast(mode === 'canvas' ? `画布已改为 ${nw}×${nh}` : `图像已缩放为 ${nw}×${nh}`);
+  };
+
+  const openCrop = () => {
+    viewBeforeCrop.current = { zoom, pan };
+    cropApplied.current = false;
+    setCrop({ rect: fullCrop(width, height), anchor: 'tl', lock: false });
+    setSheet('resizeCanvas');
+  };
+
+  /** 按裁剪框裁剪画布：框内保留、框外丢弃；框超出原画布的部分成为透明新区域 */
+  const applyCrop = (rect: CropRect) => {
+    // 先把变换/浮动选区收掉，否则会基于「已摘掉选区内容」的图层重算
+    settleForPersist();
+    commitCurrentRef();
+    const cropLayers = (list: Layer[]) =>
+      list.map((l) => ({
+        ...l,
+        pixels: cropBuffer(l.pixels, width, height, rect, [0, 0, 0, 0]),
+        // 蒙版必须跟着一起裁：尺寸对不上时 new ImageData 会抛 IndexSizeError 直接崩掉
+        mask: l.mask ? cropBuffer(l.mask, width, height, rect, [255, 255, 255, 255]) : undefined,
+      }));
+    const nextFrames = framesRef.current.map((frame) => ({
+      ...frame,
+      layers: cropLayers(frame.layers),
+    }));
+    const currentFrame = nextFrames.find((frame) => frame.id === activeFrameIdRef.current) ?? nextFrames[0];
+    const next = currentFrame.layers;
+    framesRef.current = nextFrames;
+    setFrames(nextFrames);
+    // 历史快照按画布尺寸存，尺寸变了就回放不了
+    undoRef.current = [];
+    redoRef.current = [];
+    syncHist();
+    setLayers(next);
+    layersRef.current = next;
+    setMaskEditing(false);
+    setSelection(null);
+    setSelPath(null);
+    setFloating(null);
+    floatingRef.current = null;
+    syncFloatCanvas(null);
+    if (project) resizeProject(project.id, rect.w, rect.h, next, nextFrames, currentFrame.id);
+    cropApplied.current = true;
+    setSheet(null);
+    setCrop(null);
+    // 视图由关闭面板的 effect 按新尺寸重新适配并居中
+    setVersion((v) => v + 1);
+    showToast(`画布已裁剪为 ${rect.w}×${rect.h}`);
   };
 
   const toggleClipping = (id?: string) => {
@@ -1499,18 +1618,13 @@ export function EditorScreen() {
     return { entry, redoBefore };
   };
 
-  /** 会写入当前图层像素的操作统一检查：锁定图层与蒙版编辑状态下拒绝修改 */
+  /** 会写入当前图层像素的操作统一检查：锁定、不可见与蒙版编辑状态下拒绝修改 */
   const blockPixelEdit = (): boolean => {
     if (!active) return true;
-    if (active.locked) {
-      showToast('当前图层已锁定');
-      return true;
-    }
-    if (maskEditing) {
-      showToast('蒙版编辑中，请先退出蒙版编辑');
-      return true;
-    }
-    return false;
+    const reason = pixelEditBlock(active, maskEditing);
+    if (!reason) return false;
+    showToast(EDIT_BLOCK_TOAST[reason]);
+    return true;
   };
 
   const blockAlphaEdit = (): boolean => {
@@ -2480,8 +2594,21 @@ export function EditorScreen() {
     applyDoc(next, layer.id);
   };
 
+  // 打开转场：飞行阶段整体隐藏，落位后淡入；关闭转场：退场时界面先淡出
+  const edClass = !transition
+    ? ''
+    : transition.kind === 'open'
+      ? transition.phase === 'reveal'
+        ? ' ed-enter'
+        : ' ed-hidden'
+      : transition.phase === 'exit'
+        ? ' ed-exit'
+        : '';
+  // 打开转场的退场阶段它先挂在图库下层
+  const edUnder = screen === 'library' ? ' ed-under' : '';
+
   return (
-    <div className="ed">
+    <div className={`ed${edClass}${edUnder}`}>
       <header className="ed-top">
         <button className="icon-btn" aria-label="关闭并保存" onClick={saveAndClose}>
           <Close size={22} />
@@ -2542,7 +2669,7 @@ export function EditorScreen() {
             <button onClick={() => { setMoreMenu(false); setSheet('exportFrames'); }}>导出序列帧</button>
             <button onClick={() => { setMoreMenu(false); setSheet('exportSprite'); }}>导出精灵表</button>
             <div className="mode-divider" />
-            <button onClick={() => { setMoreMenu(false); setSheet('resizeCanvas'); }}>修改画布大小</button>
+            <button onClick={() => { setMoreMenu(false); openCrop(); }}>裁剪 / 调整画布</button>
             <button onClick={() => { setMoreMenu(false); setSheet('resizeImage'); }}>修改图像大小</button>
           </DropMenu>
         </div>
@@ -2552,7 +2679,7 @@ export function EditorScreen() {
       </header>
 
       <div className="ed-body">
-        <div className="stage-wrap">
+        <div className={crop ? 'stage-wrap above-scrim' : 'stage-wrap'}>
           <CanvasStage
             width={width}
             height={height}
@@ -2651,6 +2778,15 @@ export function EditorScreen() {
             tileY={tileY}
             onionLayers={onionLayers}
             playing={playing}
+            crop={
+              crop
+                ? {
+                    rect: crop.rect,
+                    lock: crop.lock,
+                    onChange: (rect) => setCrop((c) => (c ? { ...c, rect, anchor: null } : c)),
+                  }
+                : null
+            }
             onSelectShape={handleSelectShape}
             onMoveStart={onMoveStart}
             onMoveDelta={onMoveDelta}
@@ -3284,13 +3420,24 @@ export function EditorScreen() {
           }}
         />
       )}
-      {sheet === 'resizeCanvas' && (
-        <ResizeSheet
-          title="修改画布大小"
+      {sheet === 'resizeCanvas' && crop && (
+        <CropSheet
           width={width}
           height={height}
-          hint="改变画布尺寸，像素保持原位置（左上对齐），超出部分裁掉、新增区域透明。"
-          onApply={(w, h, anchor) => applyResize(w, h, 'canvas', anchor)}
+          rect={crop.rect}
+          anchor={crop.anchor}
+          lock={crop.lock}
+          onRect={(rect) => setCrop((c) => (c ? { ...c, rect, anchor: null } : c))}
+          onAnchor={(anchor) =>
+            setCrop((c) => (c ? { ...c, anchor, rect: anchorCrop(c.rect, anchor, width, height) } : c))
+          }
+          onLock={(lock) => setCrop((c) => (c ? { ...c, lock } : c))}
+          onReset={() => setCrop({ rect: fullCrop(width, height), anchor: 'tl', lock: false })}
+          onCancel={() => {
+            setCrop(null);
+            setSheet(null);
+          }}
+          onApply={() => applyCrop(crop.rect)}
         />
       )}
       {sheet === 'resizeImage' && (

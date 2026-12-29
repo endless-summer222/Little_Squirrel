@@ -5,19 +5,21 @@ import { perfectPixel, type PerfectPixelResult } from '../core/perfectPixel';
 import { PerfectPixelSheet } from './PerfectPixelSheet';
 import { SpriteSheetSheet, type SpriteSheetData } from './SpriteSheetSheet';
 import { parseProject, saveProjectFile } from '../core/projectFile';
-import { CANVAS } from '../core/limits';
+import { CANVAS, TRASH_RETENTION_DAYS } from '../core/limits';
 import { formatProjectDate, timestampMs } from '../core/dates';
 import { createFrame, sequenceCanvasSize, sortFrameFiles } from '../core/frames';
-import { useApp, type Project } from '../state/useApp';
+import { useApp, type Project, type TransitionRect } from '../state/useApp';
 import { TextureView } from '../components/TextureView';
 import {
   ChevronLeft,
+  ChevronRight,
   Folder,
   Gear,
   GridIcon,
   More,
   Plus,
   Search,
+  Trash,
 } from '../components/icons';
 import {
   ExportSpriteSheetSheet,
@@ -27,8 +29,17 @@ import {
   Sheet,
 } from './Sheets';
 import { SettingsScreen } from './SettingsScreen';
+import { TrashSheet } from './TrashSheet';
 
 type SortKey = 'custom' | 'date' | 'name' | 'size';
+
+/** 打开工程时卡片交给转场层的信息：缩略图的位置与像素 */
+interface OpenInfo {
+  rect: TransitionRect | null;
+  pixels: Uint8ClampedArray;
+  width: number;
+  height: number;
+}
 
 const SORT_LABEL: Record<SortKey, string> = {
   custom: '自定义',
@@ -82,7 +93,7 @@ function FileCard({
   highlight,
 }: {
   project: Project;
-  onOpen: () => void;
+  onOpen: (info: OpenInfo) => void;
   onMenu: () => void;
   onDrag: (e: React.PointerEvent<HTMLDivElement>) => void;
   dragging: boolean;
@@ -95,6 +106,17 @@ function FileCard({
     return new Uint8ClampedArray(project.width * project.height * 4);
   }, [project]);
 
+  /** 共享元素转场的起点：缩略图在屏幕上的位置 */
+  const openFrom = (el: HTMLElement) => {
+    const r = el.querySelector('.thumb canvas')?.getBoundingClientRect();
+    onOpen({
+      rect: r && r.width > 0 ? { x: r.left, y: r.top, w: r.width, h: r.height } : null,
+      pixels,
+      width: project.width,
+      height: project.height,
+    });
+  };
+
   return (
     <div
       className={`card ${dragging ? 'lift' : ''} ${highlight ? 'drop-target' : ''}`}
@@ -104,9 +126,9 @@ function FileCard({
       aria-label={`编辑 ${project.name}`}
       onPointerDown={onDrag}
       onContextMenu={(e) => e.preventDefault()}
-      onClick={onOpen}
+      onClick={(e) => openFrom(e.currentTarget)}
       onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') onOpen();
+        if (e.key === 'Enter' || e.key === ' ') openFrom(e.currentTarget);
       }}
     >
       <div className="thumb">
@@ -189,7 +211,8 @@ export function LibraryScreen() {
   const setSheet = useApp((s) => s.setSheet);
   const showToast = useApp((s) => s.showToast);
   const importProject = useApp((s) => s.importProject);
-  const deleteProject = useApp((s) => s.deleteProject);
+  const moveToTrash = useApp((s) => s.moveToTrash);
+  const trashCount = useApp((s) => s.trash.length);
 
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
@@ -216,6 +239,8 @@ export function LibraryScreen() {
   } | null>(null);
   const [renameId, setRenameId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
+  // 底部「创作 / 其他」两页：只点按钮切换，指示点滑块跟着滑动
+  const [tab, setTab] = useState<'create' | 'other'>('create');
 
   const importRef = useRef<HTMLInputElement>(null);
   const seqRef = useRef<HTMLInputElement>(null);
@@ -250,6 +275,9 @@ export function LibraryScreen() {
     }
   }, [sortKey, sortAsc]);
   const openProject = useApp((s) => s.openProject);
+  const requestOpen = useApp((s) => s.requestOpen);
+  const transition = useApp((s) => s.transition);
+  const screen = useApp((s) => s.screen);
   const dragTimer = useRef(0);
   const dragPos = useRef({ x: 0, y: 0 });
   const dragPointerId = useRef<number | null>(null);
@@ -445,6 +473,19 @@ export function LibraryScreen() {
   }, [projects, folderId, query, sortKey, sortAsc]);
 
   const dragProject = projects.find((p) => p.id === dragId) ?? null;
+
+  // 打开转场：退场时四周淡出；关闭转场：飞行时整页隐藏，落位后淡入
+  const libClass = !transition
+    ? ''
+    : transition.kind === 'open'
+      ? transition.phase === 'exit'
+        ? ' lib-exit'
+        : ''
+      : transition.phase === 'reveal'
+        ? ' lib-enter'
+        : ' lib-hidden';
+  // 关闭转场的退场阶段它先挂在编辑器下层
+  const libUnder = screen === 'editor' ? ' lib-under' : '';
   const dragPixels = useMemo(() => {
     if (!dragProject || dragProject.kind !== 'file') return null;
     if (dragProject.layers && dragProject.layers.length > 0) {
@@ -586,8 +627,8 @@ export function LibraryScreen() {
   };
 
   return (
-    <div className={`lib ${dragId ? 'dragging' : ''}`}>
-      <header className="lib-top">
+    <div className={`lib ${dragId ? 'dragging' : ''}${libClass}${libUnder}`}>
+      <header className="lib-top" inert={tab !== 'create'}>
         {folder ? (
           <>
             <button
@@ -626,7 +667,7 @@ export function LibraryScreen() {
         </div>
       </header>
 
-      <main className="lib-scroll">
+      <main className="lib-scroll" inert={tab !== 'create'}>
         {projects.length === 0 ? (
           <div className="empty">
             <GridIcon size={44} />
@@ -664,9 +705,13 @@ export function LibraryScreen() {
                 <FileCard
                   key={p.id}
                   project={p}
-                  onOpen={() => {
+                  onOpen={(info) => {
                     if (suppressClick.current) return;
-                    openProject(p.id);
+                    if (info.rect) {
+                      requestOpen(p.id, info.rect, info.pixels, info.width, info.height);
+                    } else {
+                      openProject(p.id);
+                    }
                   }}
                   onMenu={() => setMenuId(p.id)}
                   onDrag={startDrag(p.id)}
@@ -703,17 +748,55 @@ export function LibraryScreen() {
       )}
       </main>
 
+      <section
+        className={`other-page ${tab === 'other' ? 'show' : ''}`}
+        aria-label="其他"
+        inert={tab !== 'other'}
+      >
+        <header className="lib-top">
+          <div className="lib-title">其他</div>
+        </header>
+        <div className="lib-scroll">
+          <div className="other-list">
+            <button className="other-row" onClick={() => setSheet('settings')}>
+              <Gear size={20} />
+              <span>设置</span>
+              <ChevronRight size={18} />
+            </button>
+            <button className="other-row" onClick={() => setSheet('trash')}>
+              <Trash size={20} />
+              <span>{`回收站（${trashCount}）`}</span>
+              <ChevronRight size={18} />
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <div className="page-dots" aria-hidden="true">
+        <span className="page-dot" />
+        <span className="page-dot" />
+        <span className={`page-pill ${tab === 'other' ? 'other' : ''}`} />
+      </div>
+
       <nav className="bottom-nav">
-        <button className="nav-item active">
+        <button
+          className={`nav-item ${tab === 'create' ? 'active' : ''}`}
+          aria-current={tab === 'create' ? 'page' : undefined}
+          onClick={() => setTab('create')}
+        >
           <GridIcon size={22} />
           <span>创作</span>
         </button>
         <button className="fab" aria-label="新建贴图" onClick={() => setSheet('new')}>
           <Plus size={26} />
         </button>
-        <button className="nav-item" onClick={() => setSheet('settings')}>
-          <Gear size={22} />
-          <span>设置</span>
+        <button
+          className={`nav-item ${tab === 'other' ? 'active' : ''}`}
+          aria-current={tab === 'other' ? 'page' : undefined}
+          onClick={() => setTab('other')}
+        >
+          <More size={22} />
+          <span>其他</span>
         </button>
       </nav>
 
@@ -785,7 +868,7 @@ export function LibraryScreen() {
             <p className="muted" style={{ marginTop: 0 }}>
               确定删除「{target.name}」吗？
               {target.kind === 'folder' ? ' 文件夹内的所有工程也会一起删除。' : ''}
-              此操作不可撤销。
+              {`将移入回收站，${TRASH_RETENTION_DAYS} 天后自动清理。`}
             </p>
             <div className="row" style={{ borderBottom: 0 }}>
               <button className="chipbtn" onClick={() => setConfirmDeleteId(null)}>
@@ -795,9 +878,9 @@ export function LibraryScreen() {
                 className="chipbtn danger"
                 style={{ marginLeft: 'auto' }}
                 onClick={() => {
-                  deleteProject(confirmDeleteId);
+                  moveToTrash(confirmDeleteId);
                   setConfirmDeleteId(null);
-                  showToast('已删除');
+                  showToast('已移入回收站');
                 }}
               >
                 删除
@@ -807,6 +890,7 @@ export function LibraryScreen() {
         );
       })()}
       {sheet === 'settings' && <SettingsScreen onBack={() => setSheet(null)} />}
+      {sheet === 'trash' && <TrashSheet />}
       {pp && (
         <PerfectPixelSheet
           data={pp.data}

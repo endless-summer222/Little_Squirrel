@@ -23,6 +23,9 @@ export const ONION = { maxFrames: 3, opacityMin: 0.05, opacityMax: 0.8 } as cons
 
 export const OVERLAY_MAX_DATA_URL = 1_500_000;
 
+/** 回收站保留天数：删除后满这么多天自动清理 */
+export const TRASH_RETENTION_DAYS = 7;
+
 export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }

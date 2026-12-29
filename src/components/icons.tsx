@@ -52,6 +52,15 @@ export const Gear = (p: IconProps) => (
   </Svg>
 );
 
+export const Trash = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M4.5 7h15" />
+    <path d="M9.5 7V5.4c0-.6.5-1.1 1.1-1.1h2.8c.6 0 1.1.5 1.1 1.1V7" />
+    <path d="M6.6 7l.8 11.1c.06.9.8 1.6 1.7 1.6h5.8c.9 0 1.64-.7 1.7-1.6L17.4 7" />
+    <path d="M10.2 11v5M13.8 11v5" />
+  </Svg>
+);
+
 export const Plus = (p: IconProps) => (
   <Svg {...p}>
     <path d="M12 5v14M5 12h14" strokeWidth={2} />

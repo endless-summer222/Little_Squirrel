@@ -113,7 +113,7 @@ test('法律声明：第三方许可文件、项目 LICENSE 与被引用的源�
 });
 
 test('源码边界：核心像素算法模块不触碰 DOM', () => {
-  for (const file of ['pixels.ts', 'selection.ts', 'limits.ts', 'transform.ts', 'perfectPixel.ts', 'frames.ts', 'spritesheet.ts']) {
+  for (const file of ['pixels.ts', 'selection.ts', 'limits.ts', 'transform.ts', 'perfectPixel.ts', 'frames.ts', 'spritesheet.ts', 'trash.ts', 'crop.ts']) {
     const text = read(`src/core/${file}`);
     assert.equal(/\b(document|window|HTMLElement|HTMLCanvasElement)\b/.test(text), false, file);
   }

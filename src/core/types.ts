@@ -89,6 +89,8 @@ export interface Project {
   color?: string;
   alpha?: number;
   bgColor?: string | null;
+  /** 移入回收站的时间（UTC ISO）；有值时不在图库显示，满保留天数自动清理 */
+  deletedAt?: string;
   /** 旧版本（单缓冲）兼容字段 */
   pixels?: Uint8ClampedArray;
 }

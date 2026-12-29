@@ -21,18 +21,24 @@ import {
   Folder,
   Plus,
   Pencil,
+  Close,
+  Check,
 } from '../components/icons';
+import { CROP_ANCHORS, cropWithSize, type CropAnchor, type CropRect } from '../core/crop';
 
 export function Sheet({
   title,
   children,
   onClose,
   actions,
+  scrimClassName,
 }: {
   title: string;
   children: ReactNode;
   onClose?: () => void;
   actions?: ReactNode;
+  /** 追加到遮罩上的类名：画布调整时用它把遮罩压到舞台下面 */
+  scrimClassName?: string;
 }) {
   const setSheet = useApp((s) => s.setSheet);
   const close = () => {
@@ -41,7 +47,7 @@ export function Sheet({
   };
   return (
     <>
-      <div className="scrim" onClick={close} />
+      <div className={scrimClassName ? 'scrim ' + scrimClassName : 'scrim'} onClick={close} />
       <section className="sheet" role="dialog" aria-label={title}>
         <div className="grip" />
         <div className="sheet-head">
@@ -1461,6 +1467,134 @@ export function ResizeSheet({
       >
         应用
       </button>
+    </Sheet>
+  );
+}
+/**
+ * 画布调整：画布上的裁剪框与面板里的宽高、锚点联动。
+ * 框内保留、框外裁掉；宽高大于原画布时按锚点扩边。
+ */
+export function CropSheet({
+  width,
+  height,
+  rect,
+  anchor,
+  lock,
+  onRect,
+  onAnchor,
+  onLock,
+  onReset,
+  onCancel,
+  onApply,
+}: {
+  width: number;
+  height: number;
+  rect: CropRect;
+  anchor: CropAnchor | null;
+  lock: boolean;
+  onRect: (rect: CropRect) => void;
+  onAnchor: (anchor: CropAnchor) => void;
+  onLock: (lock: boolean) => void;
+  onReset: () => void;
+  onCancel: () => void;
+  onApply: () => void;
+}) {
+  const [wText, setWText] = useState(String(rect.w));
+  const [hText, setHText] = useState(String(rect.h));
+
+  // 框被拖动或被锚点重排时，把输入框拉回真实尺寸
+  useEffect(() => setWText(String(rect.w)), [rect.w]);
+  useEffect(() => setHText(String(rect.h)), [rect.h]);
+
+  const onSize = (axis: 'w' | 'h', raw: string) => {
+    const text = raw.replace(/[^0-9]/g, '').slice(0, 4);
+    if (axis === 'w') setWText(text);
+    else setHText(text);
+    if (text === '') return;
+    const value = parseInt(text, 10);
+    if (!Number.isFinite(value) || value < 1) return;
+    onRect(
+      axis === 'w'
+        ? cropWithSize(rect, value, rect.h, anchor, width, height)
+        : cropWithSize(rect, rect.w, value, anchor, width, height),
+    );
+  };
+
+  const onBlur = () => {
+    // 越界值已由钳制处理，失焦时把空输入框拉回当前尺寸
+    setWText(String(rect.w));
+    setHText(String(rect.h));
+  };
+
+  return (
+    <Sheet
+      title="画布调整"
+      scrimClassName="scrim-below-stage"
+      actions={
+        <>
+          <button className="chipbtn" onClick={onReset}>
+            重置
+          </button>
+          <button className="icon-btn" aria-label="取消" onClick={onCancel}>
+            <Close size={20} />
+          </button>
+          <button className="icon-btn on" aria-label="确认" onClick={onApply}>
+            <Check size={20} />
+          </button>
+        </>
+      }
+    >
+      <p className="muted" style={{ marginTop: 0 }}>
+        拖动画布上的框选择要保留的区域，框外内容会被裁掉；输入更大的宽高可按锚点扩边。
+      </p>
+      <div className="size-inputs">
+        <label>
+          <span>宽度</span>
+          <input
+            type="number"
+            inputMode="numeric"
+            value={wText}
+            aria-label="宽度"
+            onChange={(e) => onSize('w', e.target.value)}
+            onBlur={onBlur}
+          />
+        </label>
+        <span className="times">×</span>
+        <label>
+          <span>高度</span>
+          <input
+            type="number"
+            inputMode="numeric"
+            value={hText}
+            aria-label="高度"
+            onChange={(e) => onSize('h', e.target.value)}
+            onBlur={onBlur}
+          />
+        </label>
+      </div>
+      <div className="row">
+        <span>固定宽高比例</span>
+        <button
+          className={`chipbtn ${lock ? 'on' : ''}`}
+          aria-pressed={lock}
+          onClick={() => onLock(!lock)}
+        >
+          {lock ? '已开启' : '已关闭'}
+        </button>
+      </div>
+      <div className="muted" style={{ margin: '10px 0 6px' }}>
+        锚点（内容落在新画布的哪里）
+      </div>
+      <div className="anchor-grid">
+        {CROP_ANCHORS.map((a) => (
+          <button
+            key={a}
+            className={`anchor-cell ${anchor === a ? 'on' : ''}`}
+            aria-label={a}
+            onClick={() => onAnchor(a)}
+          />
+        ))}
+      </div>
     </Sheet>
   );
 }

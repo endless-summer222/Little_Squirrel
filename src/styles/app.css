@@ -114,10 +114,14 @@ button {
 /* ---------- library ---------- */
 
 .lib {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   height: 100%;
   background: var(--bg);
+  /* 「其他」页从右侧滑入，滑出时不能撑出横向滚动 */
+  overflow: hidden;
 }
 
 .lib-top {
@@ -318,9 +322,190 @@ button {
   transform: scale(0.94);
 }
 
+/* ---------- 创作 / 其他 两页 ---------- */
+
+.other-page {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  bottom: calc(56px + env(safe-area-inset-bottom));
+  z-index: 18;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  transform: translateX(100%);
+  visibility: hidden;
+  transition: transform 260ms var(--ease), visibility 0s linear 260ms;
+}
+
+.other-page.show {
+  transform: none;
+  visibility: visible;
+  transition: transform 260ms var(--ease), visibility 0s;
+}
+
+.other-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.other-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 52px;
+  padding: 0 14px;
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--text);
+  font-size: 15px;
+  text-align: left;
+}
+
+.other-row span {
+  flex: 1;
+}
+
+.other-row svg:last-child {
+  color: var(--text-2);
+}
+
+.page-dots {
+  position: absolute;
+  left: 50%;
+  bottom: calc(88px + env(safe-area-inset-bottom));
+  width: 44px;
+  height: 6px;
+  margin-left: -22px;
+  z-index: 19;
+  pointer-events: none;
+}
+
+.page-dot {
+  position: absolute;
+  top: 0;
+  width: 18px;
+  height: 6px;
+  display: grid;
+  place-items: center;
+}
+
+.page-dot::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.page-dot:first-child {
+  left: 0;
+}
+
+.page-dot:nth-child(2) {
+  left: 26px;
+}
+
+.page-pill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 18px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--blue);
+  transition: transform 260ms var(--ease);
+}
+
+.page-pill.other {
+  transform: translateX(26px);
+}
+
+/* ---------- 打开/关闭工程的共享元素转场 ---------- */
+
+/* 节奏只写在这里：转场层按同名变量取时长，样式与计时不会各走各的 */
+:root {
+  --pt-exit: 80ms;
+  --pt-fly: 150ms;
+  --pt-reveal: 70ms;
+}
+
+.stage-frame {
+  position: absolute;
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.pt-blocker {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+}
+
+.pt-ghost {
+  position: fixed;
+  z-index: 96;
+  pointer-events: none;
+  overflow: hidden;
+  background-color: var(--checker-b);
+  background-image: linear-gradient(45deg, var(--checker-a) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--checker-a) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--checker-a) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--checker-a) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+  transition: left var(--pt-fly) var(--ease), top var(--pt-fly) var(--ease),
+    width var(--pt-fly) var(--ease), height var(--pt-fly) var(--ease),
+    opacity var(--pt-reveal) linear;
+}
+
+.pt-ghost.fading {
+  opacity: 0;
+}
+
+.pt-ghost canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  image-rendering: pixelated;
+}
+
+/* 退场：卡片四周与编辑器界面先让开，贴图留在原位交给飞行层 */
+.lib.lib-exit > *,
+.ed.ed-exit > *:not(.ed-body),
+.ed.ed-exit .ed-body > *:not(.stage-wrap) {
+  transition: opacity var(--pt-exit) var(--ease);
+  opacity: 0;
+}
+
+/* 飞行阶段目标页整体不可见，落位后淡入 */
+.lib.lib-hidden > *,
+.ed.ed-hidden > * {
+  opacity: 0;
+}
+
+.lib.lib-hidden > *,
+.lib.lib-enter > *,
+.ed.ed-hidden > *,
+.ed.ed-enter > * {
+  transition: opacity var(--pt-reveal) var(--ease);
+}
+
+/* 目标页在退场期间先挂到下层：挂载耗时与退场重叠，量落点时它已经就位 */
+.ed.ed-under,
+.lib.lib-under {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+}
+
 /* ---------- editor ---------- */
 
 .ed {
+  position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -1404,6 +1589,91 @@ input.hue-track::-webkit-slider-thumb {
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
+}
+
+/* 画布调整时舞台盖在遮罩之上：否则裁剪框与手柄收不到指针事件，面板仍在最上层 */
+.scrim.scrim-below-stage {
+  z-index: 29;
+}
+
+.stage-wrap.above-scrim {
+  z-index: 30;
+  background: var(--editor-canvas);
+}
+
+/* 画布调整期间平铺开关与帮助按钮先让开，避免误触把面板切走 */
+.stage-wrap.above-scrim .tile-toggles,
+.stage-wrap.above-scrim .canvas-help {
+  pointer-events: none;
+  opacity: 0.35;
+}
+
+/* 画布调整的裁剪框：框外压暗，框内保持原样 */
+.crop-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.crop-dim {
+  position: absolute;
+  box-shadow: 0 0 0 100000px rgba(0, 0, 0, 0.58);
+  pointer-events: none;
+}
+
+.crop-box {
+  position: absolute;
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45);
+  pointer-events: auto;
+  touch-action: none;
+  cursor: move;
+}
+
+.crop-thirds {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.4) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.4) 1px, transparent 1px);
+  background-size: 33.333% 100%, 100% 33.333%;
+}
+
+.crop-handle {
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  margin: -14px 0 0 -14px;
+  touch-action: none;
+}
+
+.crop-handle::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border-radius: 2px;
+  background: #ffffff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);
+}
+
+.crop-n::after,
+.crop-s::after {
+  width: 22px;
+  height: 5px;
+  margin: -2.5px 0 0 -11px;
+}
+
+.crop-e::after,
+.crop-w::after {
+  width: 5px;
+  height: 22px;
+  margin: -11px 0 0 -2.5px;
 }
 
 .group-row {
